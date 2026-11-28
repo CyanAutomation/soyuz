@@ -123,6 +123,13 @@ export class RunTransitionError extends Error {
   }
 }
 
+export class RunEventLimitError extends Error {
+  constructor(readonly cause: unknown) {
+    super("Run event limit reached");
+    this.name = "RunEventLimitError";
+  }
+}
+
 export class RunEventError extends Error {
   constructor(readonly code: "WORKER_MISMATCH" | "RUN_NOT_ACTIVE" | "RUN_RETENTION_EXPIRED" | "EVENT_ID_REUSED" | "CLAIM_EXPIRED" | "STALE_CLAIM", message: string) {
     super(message);
@@ -271,11 +278,22 @@ export async function transitionRun(
   if (current.status === to) return current;
   if (!canTransition(current.status, to)) throw new RunTransitionError(current.status, to);
 
-  const results = await db.batch([
-    transitionUpdateStatement(db, id, to, patch, event, current.status, guard),
-    eventStatement(db, id, event, to, true),
-  ]);
+  let results: D1Result[];
+  try {
+    results = await db.batch([
+      transitionUpdateStatement(db, id, to, patch, event, current.status, guard),
+      eventStatement(db, id, event, to, true),
+    ]);
+  } catch (error) {
+    if (isRunEventLimitD1Error(error)) throw new RunEventLimitError(error);
+    throw error;
+  }
   return readTransitionResult(db, id, to, guard, Number(results[0]?.meta?.changes ?? 0));
+}
+
+function isRunEventLimitD1Error(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /(?:^|:\s*)RUN_EVENT_LIMIT_REACHED(?::|$)/.test(error.message);
 }
 
 function assertTransitionGuards(

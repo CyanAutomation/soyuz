@@ -361,8 +361,77 @@ beforeEach(clearDatabase);
       status: "failed",
       failure_class: "run_event_limit_reached",
       worker_id: workerId,
+      claim_expires_at: null,
     });
     expect(await countRunEvents(bindings, id, "run.failed")).toBe(1);
+  });
+
+  it("does not terminalize an expired claim when an unrelated database error mentions the event-limit token", async () => {
+    const { bindings, sent } = testEnv();
+    const now = new Date();
+    const expiredAt = new Date(now.getTime() - 60_000).toISOString();
+    const id = "00000000-0000-4000-8000-000000000094";
+    const workerId = "docker-host-transient-error";
+    const request = {
+      repoUrl: "https://github.com/example/project",
+      ref: "main",
+      taskPrompt: "Keep an expired claim unchanged after an unrelated database error.",
+      taskMode: "patch" as const,
+      publishMode: "none" as const,
+    };
+    await insertRun(bindings.DB, {
+      id,
+      request,
+      requestHash: "test-fingerprint-unrelated-error",
+      idempotencyKey: null,
+      correlationId: "00000000-0000-4000-8000-000000000095",
+      requestId: "00000000-0000-4000-8000-000000000096",
+      createdAt: expiredAt,
+    });
+    await transitionRun(bindings.DB, id, "queued", { queued_at: expiredAt }, {
+      eventId: "system:admission:queued:unrelated-error",
+      type: "run.queued",
+      occurredAt: expiredAt,
+      recordedAt: expiredAt,
+      payload: { queue: "soyuz-runs" },
+    });
+    await transitionRun(bindings.DB, id, "claimed", {
+      worker_id: workerId,
+      claim_expires_at: expiredAt,
+    }, {
+      eventId: "00000000-0000-4000-8000-000000000097",
+      type: "run.claimed",
+      workerId,
+      occurredAt: expiredAt,
+      recordedAt: expiredAt,
+      payload: { leaseSeconds: 120 },
+    });
+
+    const database = bindings.DB;
+    let batchCalls = 0;
+    bindings.DB = {
+      prepare: database.prepare.bind(database),
+      batch: async (statements) => {
+        batchCalls += 1;
+        if (batchCalls === 1) {
+          throw new Error("temporary transaction wrapper mentioned RUN_EVENT_LIMIT_REACHED in diagnostics");
+        }
+        return database.batch(statements);
+      },
+    } as typeof bindings.DB;
+
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await reconcileAdmissions(bindings, now);
+    } finally {
+      warning.mockRestore();
+    }
+
+    const stored = await getRun(database, id);
+    expect(batchCalls).toBe(1);
+    expect(sent).toHaveLength(0);
+    expect(stored).toMatchObject({ status: "claimed", worker_id: workerId, claim_expires_at: expiredAt });
+    expect(await countRunEvents({ ...bindings, DB: database }, id, "run.failed")).toBe(0);
   });
 
   it("[WORKER-FAIL-REPLAY-01] accepts an exact terminal callback replay after claim replacement", async () => {

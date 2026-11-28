@@ -1,5 +1,5 @@
 import { CONTRACT_VERSION, type QueuedRun } from "../contracts/queue-message";
-import { calculateStaleDurationMs, listExpiredClaims, listStaleAdmissions, listStaleQueuedRuns, listStaleRunningRuns, markRunSuspectedStalled, parseRequest, reserveAdmissionRetry, reserveQueuedRunRecovery, RunTransitionError, transitionRun } from "../db/runs";
+import { calculateStaleDurationMs, listExpiredClaims, listStaleAdmissions, listStaleQueuedRuns, listStaleRunningRuns, markRunSuspectedStalled, parseRequest, reserveAdmissionRetry, reserveQueuedRunRecovery, RunEventLimitError, RunTransitionError, transitionRun } from "../db/runs";
 import type { Env } from "../env";
 
 const RETRY_AFTER_MS = 60_000;
@@ -41,7 +41,7 @@ async function reconcileExpiredClaims(env: Env, now: string, cutoff: string): Pr
     } catch (error) {
       if (error instanceof RunTransitionError) continue;
 
-      const eventLimitReached = isRunEventLimitReached(error);
+      const eventLimitReached = error instanceof RunEventLimitError;
       console.warn(JSON.stringify({
         event: "soyuz_expired_claim_reconciliation_failed",
         runId: row.id,
@@ -65,6 +65,7 @@ async function failExpiredClaimAtEventLimit(
   try {
     await transitionRun(env.DB, row.id, "failed", {
       completed_at: now,
+      claim_expires_at: null,
       failure_class: "run_event_limit_reached",
       failure_message: failureMessage,
     }, {
@@ -90,10 +91,6 @@ async function failExpiredClaimAtEventLimit(
       errorClass: error instanceof Error ? error.name : "Error",
     }));
   }
-}
-
-function isRunEventLimitReached(error: unknown): boolean {
-  return (error instanceof Error ? error.message : String(error)).includes("RUN_EVENT_LIMIT_REACHED");
 }
 
 async function retryStaleAdmissions(env: Env, now: string, cutoff: string): Promise<void> {
