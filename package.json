@@ -27,7 +27,7 @@
   },
   "dependencies": {
     "@a2ui/web_core": "0.16.1",
-    "@cloudflare/workers-oauth-provider": "^1.2.4",
+    "@cloudflare/workers-oauth-provider": "^1.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
