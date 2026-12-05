@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "npm run build && wrangler dev",
     "deploy": "npm run build && node scripts/worker-provenance.mjs && node scripts/deploy-worker.mjs",
-    "postinstall": "patch-package",
+    "postinstall": "node scripts/patch-a2ui-zod.mjs",
     "build": "tsc --noEmit -p tsconfig.browser.json && esbuild dashboard/app.ts --bundle --platform=browser --target=es2023 --format=esm --minify --outfile=public/dashboard/app.js && esbuild docs-ui/app.ts --bundle --platform=browser --target=es2023 --format=esm --minify --outfile=public/docs/app.js",
     "typecheck": "wrangler types && tsc --noEmit && tsc -p tsconfig.browser.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
@@ -26,7 +26,7 @@
     "soyuz:smoke": "node scripts/soyuz-production-smoke.ts"
   },
   "dependencies": {
-    "@a2ui/web_core": "0.15.0",
+    "@a2ui/web_core": "0.16.1",
     "@cloudflare/workers-oauth-provider": "^1.2.4",
     "zod": "^4.6.7"
   },
