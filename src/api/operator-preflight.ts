@@ -1,11 +1,12 @@
 import { hasBearerToken, isBearerTokenConfigured } from "../auth/bearer";
 import { errorResponse, jsonResponse } from "./http";
 import type { Env } from "../env";
+import { STAGED_CANARY_REPOSITORY } from "../publication/canary-target";
 
 const PREFLIGHT_PATH = "/v1/operator/kirisame/preflight";
 const CALLER_ID = "soyuz";
 
-/** Runs Kirisame's fixed Somatic read-only authorization check using Soyuz's own RPC binding and key. */
+/** Runs Kirisame's fixed Testacoda read-only authorization check using Soyuz's own RPC binding and key. */
 export async function handleKirisameOperatorPreflight(
   request: Request,
   env: Env,
@@ -50,9 +51,7 @@ function operatorTokenIsShared(env: Env): boolean {
 
 function projectPreflightResult(result: unknown, requestId: string): Response {
   if (!isRecord(result)) return preflightResponse(503, { status: "unavailable", code: "PREFLIGHT_RESPONSE_INVALID", requestId });
-  if (result.status === "verified" && result.repository === "CyanAutomation/somatic") {
-    return preflightResponse(200, { status: "verified", repository: result.repository, requestId });
-  }
+  if (result.status === "verified") return projectVerifiedPreflightResult(result.repository, requestId);
   if (result.status !== "rejected") {
     return preflightResponse(503, { status: "unavailable", code: "PREFLIGHT_RESPONSE_INVALID", requestId });
   }
@@ -66,6 +65,13 @@ function projectPreflightResult(result: unknown, requestId: string): Response {
     status: "rejected", code, ...(failureStage ? { failureStage } : {}),
     ...(diagnostic ? { diagnostic } : {}), requestId,
   });
+}
+
+function projectVerifiedPreflightResult(repository: unknown, requestId: string): Response {
+  if (repository !== STAGED_CANARY_REPOSITORY) {
+    return preflightResponse(503, { status: "unavailable", code: "PREFLIGHT_TARGET_MISMATCH", requestId });
+  }
+  return preflightResponse(200, { status: "verified", repository: STAGED_CANARY_REPOSITORY, requestId });
 }
 
 function preflightResponse(status: number, value: Record<string, unknown>): Response {

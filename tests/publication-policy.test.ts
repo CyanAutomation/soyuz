@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
 import { isPublicationAllowed } from "../src/publication/policy";
+import { STAGED_CANARY_TARGET } from "../src/publication/canary-target";
 
 function environment(allowlist: string | undefined): Env {
   return { PUBLICATION_REPOSITORY_ALLOWLIST: allowlist } as Env;
@@ -17,6 +18,23 @@ describe("publication repository policy", () => {
     expect(isPublicationAllowed(env, { owner: "example", name: "project" }, "Main", "branch")).toBe(false);
     expect(isPublicationAllowed(env, { owner: "example", name: "project" }, "main", "pr")).toBe(true);
     expect(isPublicationAllowed(env, { owner: "other", name: "project" }, "main", "branch")).toBe(false);
+  });
+
+  it("allows only the staged Testacoda PR target on main", () => {
+    const env = environment(JSON.stringify([
+      {
+        owner: STAGED_CANARY_TARGET.owner,
+        name: STAGED_CANARY_TARGET.repository,
+        modes: [STAGED_CANARY_TARGET.mode],
+        baseRefs: [STAGED_CANARY_TARGET.baseRef],
+      },
+    ]));
+
+    expect(isPublicationAllowed(env, { owner: STAGED_CANARY_TARGET.owner, name: STAGED_CANARY_TARGET.repository }, STAGED_CANARY_TARGET.baseRef, STAGED_CANARY_TARGET.mode)).toBe(true);
+    expect(isPublicationAllowed(env, { owner: "CyanAutomation", name: "somatic" }, "main", "pr")).toBe(false);
+    expect(isPublicationAllowed(env, { owner: "CyanAutomation", name: "other" }, "main", "pr")).toBe(false);
+    expect(isPublicationAllowed(env, { owner: "CyanAutomation", name: "testacoda" }, "release", "pr")).toBe(false);
+    expect(isPublicationAllowed(env, { owner: "CyanAutomation", name: "testacoda" }, "main", "branch")).toBe(false);
   });
 
   it.each([
