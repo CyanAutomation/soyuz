@@ -39,7 +39,6 @@
     "esbuild": "^0.28.2",
     "fallow": "3.50.0",
     "linkedom": "^0.18.15",
-    "patch-package": "8.0.1",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
     "wrangler": "^4.169.0"
