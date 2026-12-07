@@ -158,6 +158,21 @@ beforeEach(clearDatabase);
     const data = await registerPublicationInputs(bindings, {
       workerId, claimCallbackId, artifactId: "018f0000-0000-7000-8000-000000000046", withEvidence: false,
     });
+    const validationEvidence = await call(bindings, `/v1/worker/runs/${data.runId}/events`, {
+      method: "POST", token: WORKER_TOKEN,
+      body: {
+        contractVersion: "1", eventId: crypto.randomUUID(), workerId, claimCallbackId,
+        type: "validation.completed",
+        payload: {
+          publicationEvidence: {
+            evidenceVersion: "1", outcome: "passed", artifactId: data.manifest.artifactId,
+            artifactDigest: data.digest, runId: data.runId, repository: data.manifest.repository,
+            baseRef: data.manifest.baseRef, baseSha: data.manifest.baseSha,
+          },
+        },
+      },
+    });
+    expect(validationEvidence.response.status).toBe(202);
     const newClaimId = "018f0000-0000-7000-8000-000000000047";
     const claimAt = new Date().toISOString();
     await bindings.DB.prepare(`INSERT INTO run_events (
@@ -177,6 +192,9 @@ beforeEach(clearDatabase);
     expect(stale.response.status).toBe(409);
     expect(stale.body.error.code).toBe("STALE_CLAIM");
     expect(missingFence.response.status).toBe(400);
+    const staleIntentCount = await bindings.DB.prepare("SELECT COUNT(*) AS count FROM publication_intents WHERE run_id = ?")
+      .bind(data.runId).first<{ count: number }>();
+    expect(staleIntentCount?.count).toBe(0);
 
     const otherRun = await startRunningRun(bindings, "wrong-destination-host", "018f0000-0000-7000-8000-000000000048", crypto.randomUUID());
     const wrongArtifact = await publicationManifest(otherRun, "018f0000-0000-7000-8000-000000000049");
@@ -381,7 +399,10 @@ beforeEach(clearDatabase);
     });
     const failedPublication = await bindings.DB.prepare("SELECT publication_id FROM publications WHERE run_id = ?")
       .bind(failed.runId).first();
+    const failedIntent = await bindings.DB.prepare("SELECT state FROM publication_intents WHERE run_id = ?")
+      .bind(failed.runId).first<{ state: string }>();
     expect(failedPublication).toBeNull();
+    expect(failedIntent?.state).toBe("abandoned");
 
     const cancelled = await registerPublicationInputs(bindings, {
       workerId: "cancelled-execution-host", claimCallbackId: "018f0000-0000-7000-8000-000000000055",
@@ -430,6 +451,74 @@ beforeEach(clearDatabase);
     expect(wrongDigest.body.error.code).toBe("ARTIFACT_DIGEST_OR_PROVENANCE_INVALID");
 
     expect(data.intent.response.status).toBe(201);
+  });
+
+  it("[PUBLICATION-INTENT-05] leaves no eligible intent for altered evidence or a cancelled run", async () => {
+    const r2 = memoryArtifactBucket();
+    const { bindings } = testEnv({ artifacts: r2.bucket });
+    const evidenceWorkerId = "altered-evidence-host";
+    const evidenceClaimId = "018f0000-0000-7000-8000-000000000060";
+    const evidenceData = await registerPublicationInputs(bindings, {
+      workerId: evidenceWorkerId, claimCallbackId: evidenceClaimId,
+      artifactId: "018f0000-0000-7000-8000-000000000063", withEvidence: false,
+    });
+    const alteredEvidence = await call(bindings, `/v1/worker/runs/${evidenceData.runId}/events`, {
+      method: "POST", token: WORKER_TOKEN,
+      body: {
+        contractVersion: "1", eventId: crypto.randomUUID(), workerId: evidenceWorkerId,
+        claimCallbackId: evidenceClaimId, type: "validation.completed",
+        payload: {
+          publicationEvidence: {
+            evidenceVersion: "1", outcome: "passed", artifactId: evidenceData.manifest.artifactId,
+            artifactDigest: `sha256:${"0".repeat(64)}`, runId: evidenceData.runId,
+            repository: evidenceData.manifest.repository, baseRef: evidenceData.manifest.baseRef,
+            baseSha: evidenceData.manifest.baseSha,
+          },
+        },
+      },
+    });
+    expect(alteredEvidence.response.status).toBe(202);
+    const alteredEvidenceIntent = await call(bindings, `/v1/worker/runs/${evidenceData.runId}/publication-intents`, {
+      method: "POST", token: WORKER_TOKEN,
+      headers: { "x-soyuz-worker-id": evidenceWorkerId, "x-soyuz-claim-callback-id": evidenceClaimId },
+      body: evidenceData.intentBody,
+    });
+    expect(alteredEvidenceIntent.response.status).toBe(409);
+    expect(alteredEvidenceIntent.body.error.code).toBe("VALIDATION_EVIDENCE_REQUIRED");
+
+    const cancelledWorkerId = "preauthorization-cancel-host";
+    const cancelledClaimId = "018f0000-0000-7000-8000-000000000064";
+    const cancelledRunId = await startRunningRun(bindings, cancelledWorkerId, cancelledClaimId, crypto.randomUUID());
+    const cancellation = await call(bindings, `/v1/runs/${cancelledRunId}/cancel`, {
+      method: "POST", token: CLIENT_TOKEN,
+    });
+    expect(cancellation.body.data.status).toBe("cancel_requested");
+    const confirmedCancellation = await call(bindings, `/v1/worker/runs/${cancelledRunId}/cancelled`, {
+      method: "POST", token: WORKER_TOKEN,
+      body: {
+        contractVersion: "1", callbackId: crypto.randomUUID(), workerId: cancelledWorkerId,
+        claimCallbackId: cancelledClaimId, summary: "Cancelled before publication authorization.",
+      },
+    });
+    expect(confirmedCancellation.body.data.status).toBe("cancelled");
+    const cancelledIntent = await call(bindings, `/v1/worker/runs/${cancelledRunId}/publication-intents`, {
+      method: "POST", token: WORKER_TOKEN,
+      headers: { "x-soyuz-worker-id": cancelledWorkerId, "x-soyuz-claim-callback-id": cancelledClaimId },
+      body: {
+        contractVersion: "1", artifactId: "018f0000-0000-7000-8000-000000000065",
+        artifactDigest: `sha256:${"0".repeat(64)}`, mode: "pr",
+        title: "Cancelled before authorization", body: "Synthetic test fixture",
+      },
+    });
+    expect(cancelledIntent.response.status).toBe(409);
+    expect(cancelledIntent.body.error.code).toBe("RUN_NOT_ACTIVE");
+
+    const intents = await bindings.DB.prepare("SELECT COUNT(*) AS count FROM publication_intents WHERE run_id IN (?, ?)")
+      .bind(evidenceData.runId, cancelledRunId).first<{ count: number }>();
+    const publications = await bindings.DB.prepare("SELECT COUNT(*) AS count FROM publications WHERE run_id IN (?, ?)")
+      .bind(evidenceData.runId, cancelledRunId).first<{ count: number }>();
+    expect(intents?.count).toBe(0);
+    expect(publications?.count).toBe(0);
   });
 
   it("[PUBLICATION-LEDGER-01] materializes only completed intent and publishes a confirmed open PR separately", async () => {
@@ -951,6 +1040,15 @@ beforeEach(clearDatabase);
     let retryable = await bindings.DB.prepare("SELECT * FROM publications WHERE run_id = ?")
       .bind(retryData.runId).first<PublicationRow>();
     expect(retryable?.state).toBe("retryable_failure");
+    const durableIntent = await bindings.DB.prepare(`SELECT state, worker_id, claim_callback_id FROM publication_intents
+      WHERE run_id = ?`).bind(retryData.runId).first<{ state: string; worker_id: string; claim_callback_id: string }>();
+    const durableIntentCount = await bindings.DB.prepare("SELECT COUNT(*) AS count FROM publication_intents WHERE run_id = ?")
+      .bind(retryData.runId).first<{ count: number }>();
+    expect(durableIntent).toEqual({
+      state: "consumed", worker_id: "publication-host-lost-response",
+      claim_callback_id: "018f0000-0000-7000-8000-000000000073",
+    });
+    expect(durableIntentCount?.count).toBe(1);
     const retryAt = new Date(Date.parse(retryable!.next_attempt_at!) + 1_000);
     await reconcilePublications(bindings, retryAt, lostResponseMock);
     retryable = await bindings.DB.prepare("SELECT * FROM publications WHERE run_id = ?")
