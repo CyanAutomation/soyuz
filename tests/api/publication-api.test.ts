@@ -158,6 +158,21 @@ beforeEach(clearDatabase);
     const data = await registerPublicationInputs(bindings, {
       workerId, claimCallbackId, artifactId: "018f0000-0000-7000-8000-000000000046", withEvidence: false,
     });
+    const validationEvidence = await call(bindings, `/v1/worker/runs/${data.runId}/events`, {
+      method: "POST", token: WORKER_TOKEN,
+      body: {
+        contractVersion: "1", eventId: crypto.randomUUID(), workerId, claimCallbackId,
+        type: "validation.completed",
+        payload: {
+          publicationEvidence: {
+            evidenceVersion: "1", outcome: "passed", artifactId: data.manifest.artifactId,
+            artifactDigest: data.digest, runId: data.runId, repository: data.manifest.repository,
+            baseRef: data.manifest.baseRef, baseSha: data.manifest.baseSha,
+          },
+        },
+      },
+    });
+    expect(validationEvidence.response.status).toBe(202);
     const newClaimId = "018f0000-0000-7000-8000-000000000047";
     const claimAt = new Date().toISOString();
     await bindings.DB.prepare(`INSERT INTO run_events (
@@ -177,6 +192,9 @@ beforeEach(clearDatabase);
     expect(stale.response.status).toBe(409);
     expect(stale.body.error.code).toBe("STALE_CLAIM");
     expect(missingFence.response.status).toBe(400);
+    const staleIntentCount = await bindings.DB.prepare("SELECT COUNT(*) AS count FROM publication_intents WHERE run_id = ?")
+      .bind(data.runId).first<{ count: number }>();
+    expect(staleIntentCount?.count).toBe(0);
 
     const otherRun = await startRunningRun(bindings, "wrong-destination-host", "018f0000-0000-7000-8000-000000000048", crypto.randomUUID());
     const wrongArtifact = await publicationManifest(otherRun, "018f0000-0000-7000-8000-000000000049");
@@ -381,7 +399,10 @@ beforeEach(clearDatabase);
     });
     const failedPublication = await bindings.DB.prepare("SELECT publication_id FROM publications WHERE run_id = ?")
       .bind(failed.runId).first();
+    const failedIntent = await bindings.DB.prepare("SELECT state FROM publication_intents WHERE run_id = ?")
+      .bind(failed.runId).first<{ state: string }>();
     expect(failedPublication).toBeNull();
+    expect(failedIntent?.state).toBe("abandoned");
 
     const cancelled = await registerPublicationInputs(bindings, {
       workerId: "cancelled-execution-host", claimCallbackId: "018f0000-0000-7000-8000-000000000055",
@@ -1018,6 +1039,15 @@ beforeEach(clearDatabase);
     let retryable = await bindings.DB.prepare("SELECT * FROM publications WHERE run_id = ?")
       .bind(retryData.runId).first<PublicationRow>();
     expect(retryable?.state).toBe("retryable_failure");
+    const durableIntent = await bindings.DB.prepare(`SELECT state, worker_id, claim_callback_id FROM publication_intents
+      WHERE run_id = ?`).bind(retryData.runId).first<{ state: string; worker_id: string; claim_callback_id: string }>();
+    const durableIntentCount = await bindings.DB.prepare("SELECT COUNT(*) AS count FROM publication_intents WHERE run_id = ?")
+      .bind(retryData.runId).first<{ count: number }>();
+    expect(durableIntent).toEqual({
+      state: "consumed", worker_id: "publication-host-lost-response",
+      claim_callback_id: "018f0000-0000-7000-8000-000000000073",
+    });
+    expect(durableIntentCount?.count).toBe(1);
     const retryAt = new Date(Date.parse(retryable!.next_attempt_at!) + 1_000);
     await reconcilePublications(bindings, retryAt, lostResponseMock);
     retryable = await bindings.DB.prepare("SELECT * FROM publications WHERE run_id = ?")
