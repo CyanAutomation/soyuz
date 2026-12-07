@@ -511,6 +511,7 @@ beforeEach(clearDatabase);
       },
     });
     expect(cancelledIntent.response.status).toBe(409);
+    expect(cancelledIntent.body.error.code).toBe("RUN_NOT_ACTIVE");
 
     const intents = await bindings.DB.prepare("SELECT COUNT(*) AS count FROM publication_intents WHERE run_id IN (?, ?)")
       .bind(evidenceData.runId, cancelledRunId).first<{ count: number }>();
