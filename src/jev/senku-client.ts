@@ -3,6 +3,7 @@ import type { JevProfileId } from "./profiles";
 import { parseSenkuResponse, safeSenkuRequestId } from "./senku-response";
 
 export const SENKU_REQUEST_TIMEOUT_MS = 35_000;
+const MAX_SENKU_REQUEST_BYTES = 128 * 1024;
 const MAX_SENKU_RESPONSE_BYTES = 64 * 1024;
 const SENKU_INTERNAL_ORIGIN = "https://service.example.invalid";
 
@@ -44,6 +45,25 @@ export interface SenkuDecisionResult {
 
 type SenkuBinding = Pick<Fetcher, "fetch">;
 type SenkuEnvironment = Pick<Env, "SENKU" | "SENKU_SOYUZ_API_TOKEN">;
+
+/** Wire shape for the fixture-only named Soyuz entrypoint prototype. No caller identity is accepted. */
+export interface SenkuDecisionRpcCall {
+  schemaVersion: "1";
+  profileId: JevProfileId;
+  input: Record<string, unknown>;
+  correlationId: string;
+  deadlineAtMs: number;
+}
+
+export interface SenkuDecisionRpcResult {
+  status: number;
+  body: unknown;
+  retryAfterSeconds?: number;
+}
+
+export interface SenkuDecisionRpcBinding {
+  evaluateProfile(request: SenkuDecisionRpcCall): Promise<unknown>;
+}
 
 export async function requestSenkuDecision(
   env: SenkuEnvironment,
@@ -100,6 +120,94 @@ export async function requestSenkuDecision(
   if (!response.ok) throw errorForSenkuResponse(response.status, payload, response.headers, correlationId);
 
   const validation = parseSenkuResponse(payload, profileId);
+  if (!validation.valid) throw new SenkuDecisionError("INVALID_RESPONSE", validation.requestId, correlationId);
+  return validation.result;
+}
+
+/**
+ * Explicit tokenless transport prototype. The current dashboard route does not call this function;
+ * production wiring requires a separately reviewed service binding and deployment boundary.
+ */
+export async function requestSenkuDecisionViaRpc(
+  binding: SenkuDecisionRpcBinding | undefined,
+  profileId: JevProfileId,
+  input: Record<string, unknown>,
+  timeoutMs = SENKU_REQUEST_TIMEOUT_MS,
+  correlationId: string = crypto.randomUUID(),
+): Promise<SenkuDecisionResult> {
+  if (!binding || typeof binding.evaluateProfile !== "function") {
+    throw new SenkuDecisionError("PROVIDER_UNAVAILABLE", undefined, correlationId);
+  }
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
+    throw new SenkuDecisionError("INVALID_REQUEST", undefined, correlationId);
+  }
+
+  const marginMs = Math.min(1_000, Math.max(1, Math.floor(timeoutMs / 10)));
+  const providerBudgetMs = Math.max(1, Math.min(30_000, timeoutMs - marginMs));
+  const request: SenkuDecisionRpcCall = {
+    schemaVersion: "1",
+    profileId,
+    input,
+    correlationId,
+    deadlineAtMs: Date.now() + providerBudgetMs,
+  };
+  let encodedRequest: string | undefined;
+  try {
+    encodedRequest = JSON.stringify(request);
+  } catch {
+    throw new SenkuDecisionError("INVALID_REQUEST", undefined, correlationId);
+  }
+  if (encodedRequest === undefined || new TextEncoder().encode(encodedRequest).byteLength > MAX_SENKU_REQUEST_BYTES) {
+    throw new SenkuDecisionError("INVALID_REQUEST", undefined, correlationId);
+  }
+
+  const signal = AbortSignal.timeout(timeoutMs);
+  let onAbort: (() => void) | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(new SenkuDecisionError("PROVIDER_TIMEOUT", undefined, correlationId));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+  let raw: unknown;
+  try {
+    raw = await Promise.race([binding.evaluateProfile(request), timeout]);
+  } catch (error) {
+    if (error instanceof SenkuDecisionError) throw error;
+    throw new SenkuDecisionError(signal.aborted ? "PROVIDER_TIMEOUT" : "PROVIDER_UNAVAILABLE", undefined, correlationId);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+  if (signal.aborted) throw new SenkuDecisionError("PROVIDER_TIMEOUT", undefined, correlationId);
+  if (!isRecord(raw)
+    || !Object.hasOwn(raw, "status")
+    || !Object.hasOwn(raw, "body")
+    || !Object.keys(raw).every((key) => ["status", "body", "retryAfterSeconds"].includes(key))
+    || !Number.isInteger(raw.status)
+    || (raw.status as number) < 100
+    || (raw.status as number) > 599
+    || (raw.retryAfterSeconds !== undefined
+      && (!Number.isInteger(raw.retryAfterSeconds) || (raw.retryAfterSeconds as number) < 0 || (raw.retryAfterSeconds as number) > 86_400))) {
+    throw new SenkuDecisionError("INVALID_RESPONSE", undefined, correlationId);
+  }
+
+  const response = raw as unknown as SenkuDecisionRpcResult;
+  let responseBody: unknown;
+  try {
+    const encodedBody = JSON.stringify(response.body);
+    if (encodedBody === undefined || new TextEncoder().encode(encodedBody).byteLength > MAX_SENKU_RESPONSE_BYTES) {
+      throw new Error("invalid_rpc_response_size");
+    }
+    responseBody = JSON.parse(encodedBody) as unknown;
+  } catch {
+    throw new SenkuDecisionError("INVALID_RESPONSE", undefined, correlationId);
+  }
+  const headers = new Headers();
+  if (response.retryAfterSeconds !== undefined) headers.set("retry-after", String(response.retryAfterSeconds));
+  if (response.status < 200 || response.status >= 300) {
+    throw errorForSenkuResponse(response.status, responseBody, headers, correlationId);
+  }
+  const validation = parseSenkuResponse(responseBody, profileId);
   if (!validation.valid) throw new SenkuDecisionError("INVALID_RESPONSE", validation.requestId, correlationId);
   return validation.result;
 }

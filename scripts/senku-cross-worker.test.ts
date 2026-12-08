@@ -52,10 +52,9 @@ test("Soyuz maps OpenRouter faults across the authenticated Senku Service Bindin
         configPath: resolve(senkuConfig),
         vars: {
           SENKU_PROVIDER_TIMEOUT_MS: "2500",
-          SENKU_PROVIDER_REQUEST_URL: OPENROUTER_URL,
         },
         secrets: {
-          SENKU_PROVIDER_AUTHORIZATION: `Bearer ${PROVIDER_KEY}`,
+          OPENROUTER_API_KEY: PROVIDER_KEY,
           SENKU_SOYUZ_API_TOKEN: SENKU_TOKEN,
           SENKU_KASEKI_API_TOKEN: KASEKI_TOKEN,
         },
