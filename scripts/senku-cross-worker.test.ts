@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { resolve } from "node:path";
 import { createTestHarness, type WorkerHandle } from "wrangler";
 import { createOpenRouterFaultResponse, OPENROUTER_TEST_FAILURE_MARKER, type OpenRouterFaultScenario } from "./test-support/provider-faults.ts";
@@ -7,7 +9,8 @@ import { createOpenRouterFaultResponse, OPENROUTER_TEST_FAILURE_MARKER, type Ope
 const SENKU_TOKEN = "senku-soyuz-cross-worker-test-token-000000";
 const KASEKI_TOKEN = "senku-kaseki-cross-worker-test-token-000000";
 const PROVIDER_KEY = "synthetic-openrouter-test-key";
-const TASK_MARKER = "SYNTHETIC_TASK_PROMPT_MUST_STAY_IN_SOYUZ";
+const STAGING_FIXTURE_RUN_ID = "c8a1f5d2-7b3e-4d90-9c61-2f8b7a4e1136";
+const STAGING_MODEL = "typesafe/jev-1.14-20261014";
 const OPENROUTER_URL = "https://openrouter.ai/api/alpha/decisions";
 const senkuConfig = process.env.SENKU_WRANGLER_CONFIG;
 
@@ -33,13 +36,32 @@ test("Soyuz maps OpenRouter faults across the authenticated Senku Service Bindin
     root: process.cwd(),
     workers: [
       {
-        configPath: "./wrangler.jsonc",
-        bindingOverrides: { SENKU: "senku", KIRISAME: "kirisame-fixture" },
-        vars: {
-          SOYUZ_ENVIRONMENT: "development",
-          SOYUZ_PUBLIC_URL: "https://soyuz.test",
-          SOYUZ_OAUTH_ALLOWED_GITHUB_IDS: "68898852,68898853,68898854",
+        config: {
+          name: "soyuz",
+          main: "src/index.ts",
+          compatibility_date: "2026-10-02",
+          compatibility_flags: ["global_fetch_strictly_public"],
+          vars: {
+            SOYUZ_ENVIRONMENT: "development",
+            SOYUZ_PUBLIC_URL: "https://soyuz.test",
+            SOYUZ_OAUTH_ALLOWED_GITHUB_IDS: "68898852,68898853,68898854",
+            PUBLICATION_DISPATCH_ENABLED: "false",
+          },
+          services: [{ binding: "SENKU", service: "senku" }],
+          kv_namespaces: [{ binding: "OAUTH_KV", id: "bbaeb9b98b8746818193a5eac9e69f88" }],
+          ratelimits: [{
+            name: "JEV_DECISION_LIMITER",
+            namespace_id: "1003",
+            simple: { limit: 5, period: 60 },
+          }],
+          d1_databases: [{
+            binding: "DB",
+            database_name: "soyuz-senku-smoke-local",
+            database_id: "11111111111111111111111111111111",
+            migrations_dir: "migrations",
+          }],
         },
+        bindingOverrides: { SENKU: "senku" },
         secrets: {
           CLIENT_API_TOKEN: "soyuz-cross-worker-client-test-token-000000",
           WORKER_API_TOKEN: "soyuz-cross-worker-worker-test-token-000000",
@@ -52,18 +74,12 @@ test("Soyuz maps OpenRouter faults across the authenticated Senku Service Bindin
         configPath: resolve(senkuConfig),
         vars: {
           SENKU_PROVIDER_TIMEOUT_MS: "2500",
+          JEV_MODEL: STAGING_MODEL,
         },
         secrets: {
           OPENROUTER_API_KEY: PROVIDER_KEY,
           SENKU_SOYUZ_API_TOKEN: SENKU_TOKEN,
           SENKU_KASEKI_API_TOKEN: KASEKI_TOKEN,
-        },
-      },
-      {
-        config: {
-          name: "kirisame-fixture",
-          main: "scripts/kirisame-fixture-worker.mjs",
-          compatibility_date: "2026-10-02",
         },
       },
       {
@@ -81,29 +97,51 @@ test("Soyuz maps OpenRouter faults across the authenticated Senku Service Bindin
   const soyuz = server.getWorker("soyuz");
   await soyuz.applyD1Migrations("DB");
   const env = await soyuz.getEnv();
+  assert.equal(env.RUN_QUEUE, undefined, "the isolated Soyuz Worker has no executor queue binding");
+  assert.equal(env.ARTIFACTS, undefined, "the isolated Soyuz Worker has no R2 binding");
+  assert.equal(env.KIRISAME, undefined, "the isolated Soyuz Worker has no publisher binding");
+  assert.equal(env.PUBLICATION_DISPATCH_ENABLED, "false");
+
+  const createdAt = "2026-12-08T12:00:00.000Z";
+  const requestJson = "{}";
+  const runId = STAGING_FIXTURE_RUN_ID;
+  await env.DB.prepare(`INSERT INTO runs (
+    id, contract_version, repo_url, git_ref, status, stage, task_mode, publish_mode,
+    request_json, request_hash, created_at, completed_at, updated_at, operational_health,
+    correlation_id, request_id
+  ) VALUES (?, '1', ?, 'staging-smoke', 'completed', 'staging-smoke', 'inspect', 'none', ?, ?, ?, ?, ?, 'healthy', ?, ?)`)
+    .bind(
+      runId,
+      "https://example.invalid/synthetic.git",
+      requestJson,
+      createHash("sha256").update(requestJson).digest("hex"),
+      createdAt,
+      createdAt,
+      createdAt,
+      "c8a1f5d2-7b3e-4d90-9c61-2f8b7a4e1137",
+      "c8a1f5d2-7b3e-4d90-9c61-2f8b7a4e1138",
+    )
+    .run();
 
   const oauthFixture = server.getWorker("soyuz-oauth-fixture");
   const accessToken = await mintAccessToken(oauthFixture, soyuz, "68898852");
 
-  const runResponse = await soyuz.fetch("https://soyuz.test/v1/runs", {
-    method: "POST",
-    headers: {
-      authorization: "Bearer soyuz-cross-worker-client-test-token-000000",
-      "content-type": "application/json",
-      "idempotency-key": crypto.randomUUID(),
-    },
-    body: JSON.stringify({
-      repoUrl: "https://example.invalid/synthetic.git",
-      taskPrompt: TASK_MARKER,
-      taskMode: "inspect",
-      publishMode: "none",
-    }),
-  });
-  const runBody = await runResponse.json() as { data?: { id?: string } };
-  assert.equal(runResponse.status, 202);
-  const runId = runBody.data?.id;
-  assert.ok(runId, "Soyuz should retain the synthetic run before analysis");
-  const before = await env.DB.prepare("SELECT status, stage FROM runs WHERE id = ?").bind(runId).first();
+  const before = await env.DB.prepare("SELECT * FROM runs WHERE id = ?").bind(runId).first();
+  assert.ok(before, "the synthetic retained run should be seeded directly before analysis");
+  const publicationCountsQuery = `SELECT
+    (SELECT COUNT(*) FROM publication_manifest_artifacts WHERE run_id = ?) AS manifestArtifacts,
+    (SELECT COUNT(*) FROM publication_intents WHERE run_id = ?) AS intents,
+    (SELECT COUNT(*) FROM publications WHERE run_id = ?) AS publications,
+    (SELECT COUNT(*) FROM publication_events WHERE run_id = ?) AS events`;
+  const beforePublicationCounts = await env.DB.prepare(publicationCountsQuery)
+    .bind(runId, runId, runId, runId)
+    .first();
+  assert.deepEqual(beforePublicationCounts, {
+    manifestArtifacts: 0,
+    intents: 0,
+    publications: 0,
+    events: 0,
+  }, "the synthetic run should have no publication authorization or attempt before analysis");
 
   originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -188,19 +226,42 @@ test("Soyuz maps OpenRouter faults across the authenticated Senku Service Bindin
       } else {
         assert.equal(decisionBody.data?.model, "typesafe/jev-cross-worker-test");
         assert.deepEqual(Object.keys(decisionBody.data ?? {}).sort(), ["answers", "model"]);
+        const answers = decisionBody.data?.answers;
+        assert.ok(answers);
+        assert.deepEqual(Object.keys(answers).sort(), ["likely_area", "needs_followup", "severity"]);
+        assert.equal((answers.needs_followup as { type?: string }).type, "noul");
+        assert.equal((answers.likely_area as { type?: string }).type, "choice");
+        assert.equal((answers.severity as { type?: string }).type, "score");
       }
       assert.equal(providerCalls, scenario.expectedProviderCalls);
       const sentProviderRequest = latestProviderRequest();
       assert.ok(sentProviderRequest);
-      assert.equal(sentProviderRequest.model, "~typesafe/jev-latest");
+      assert.equal(sentProviderRequest.model, STAGING_MODEL);
       const state = JSON.parse(String(sentProviderRequest.state)) as Record<string, unknown>;
       assert.deepEqual(Object.keys(state).sort(), ["run", "source"]);
-      assert.equal((state.run as Record<string, unknown>).status, "queued");
-      assert.equal(JSON.stringify(sentProviderRequest).includes(TASK_MARKER), false, "raw task prompts stay inside Soyuz");
+      assert.equal(state.source, "soyuz_run_operational_metadata");
+      const projectedRun = state.run as Record<string, unknown>;
+      assert.deepEqual(Object.keys(projectedRun).sort(), [
+        "completedAt",
+        "createdAt",
+        "failureClass",
+        "lastHeartbeatAt",
+        "operationalHealth",
+        "queuedAt",
+        "stage",
+        "startedAt",
+        "status",
+      ]);
+      assert.equal(projectedRun.status, "completed");
+      assert.equal("repoUrl" in projectedRun, false, "repository metadata stays outside the Senku projection");
       assert.equal(JSON.stringify(decisionBody).includes(OPENROUTER_TEST_FAILURE_MARKER), false, "upstream bodies stay out of API responses");
 
-      const afterRun = await env.DB.prepare("SELECT status, stage FROM runs WHERE id = ?").bind(runId).first();
-      assert.deepEqual(afterRun, before, "advisory JEV success and failure must not change run state");
+      const afterRun = await env.DB.prepare("SELECT * FROM runs WHERE id = ?").bind(runId).first();
+      assert.equal(isDeepStrictEqual(afterRun, before), true, "advisory JEV success and failure must not change the canonical run");
+      const afterPublicationCounts = await env.DB.prepare(publicationCountsQuery)
+        .bind(runId, runId, runId, runId)
+        .first();
+      assert.deepEqual(afterPublicationCounts, beforePublicationCounts, "advisory JEV analysis must not authorize or attempt publication");
     });
   }
 
