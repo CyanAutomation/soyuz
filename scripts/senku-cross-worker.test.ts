@@ -62,12 +62,6 @@ test("Soyuz maps OpenRouter faults across the authenticated Senku Service Bindin
           }],
         },
         bindingOverrides: { SENKU: "senku" },
-        vars: {
-          SOYUZ_ENVIRONMENT: "development",
-          SOYUZ_PUBLIC_URL: "https://soyuz.test",
-          SOYUZ_OAUTH_ALLOWED_GITHUB_IDS: "68898852,68898853,68898854",
-          PUBLICATION_DISPATCH_ENABLED: "false",
-        },
         secrets: {
           CLIENT_API_TOKEN: "soyuz-cross-worker-client-test-token-000000",
           WORKER_API_TOKEN: "soyuz-cross-worker-worker-test-token-000000",
