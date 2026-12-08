@@ -1,6 +1,6 @@
 # Kirisame publication lifecycle
 
-Soyuz owns the durable publication authorization, state, retry schedule, and status projection. Kirisame owns GitHub App authentication and GitHub writes. The source configuration declares the private `KIRISAME` binding to `kirisame.PublisherEntrypoint`, an exact Somatic PR-to-`main` allowlist, and `PUBLICATION_DISPATCH_ENABLED=true`. Live Worker settings and versions must be independently checked; the source value is not deployment evidence. See the [Phase 2C.1 readiness snapshot](PHASE-2C1-READINESS.md) for verified migrations, host state, and remaining rollout gates. Keep the allowlist scoped and use canonical-run canaries with identical replay verification after coordinated producer and callback contract changes.
+Soyuz owns the durable publication authorization, state, retry schedule, and status projection. Kirisame owns GitHub App authentication and GitHub writes. The checked-in source configuration declares the private `KIRISAME` binding to `kirisame.PublisherEntrypoint`, an allowlist, and `PUBLICATION_DISPATCH_ENABLED=false`. Live Worker settings and versions must be independently checked; the source value is not deployment evidence. See the [Phase 2C.1 readiness snapshot](PHASE-2C1-READINESS.md) for verified migrations, host state, and remaining rollout gates. Keep the allowlist scoped and use canonical-run canaries with identical replay verification after coordinated producer and callback contract changes.
 
 ## Lifecycle and state model
 
@@ -51,7 +51,7 @@ For a Kirisame-routed run, Kaseki persists the route before execution, disables 
 
 ## State model and attempt fencing
 
-The one-minute scheduled Worker reconciliation materializes completed intents and processes due attempts only when a publisher is explicitly injected or dispatch is enabled with a binding. The checked-in production configuration sets dispatch enabled; verify the active Worker setting separately. Tests inject a local mock and do not contact GitHub.
+The one-minute scheduled Worker reconciliation materializes completed intents and processes due attempts only when a publisher is explicitly injected or dispatch is enabled with a binding. The checked-in production configuration leaves dispatch disabled; verify the active Worker setting separately. Tests inject a local mock and do not contact GitHub.
 
 The reservation is a D1 compare-and-set on publication ID, immutable fingerprint, eligible state/time, and the attempt limit. It sets a random UUIDv7 `attempt_id`, increments `attempt_count`, and writes its event in the same D1 batch. The lease is two minutes. Only the matching current attempt ID may write an RPC result. An expired lease is recorded as reconciled and replaced with a newer fence. A delayed result from an older attempt cannot overwrite the newer result or terminal state.
 

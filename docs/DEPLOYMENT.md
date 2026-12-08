@@ -21,7 +21,7 @@ npx wrangler queues create soyuz-runs
 npx wrangler r2 bucket create soyuz-artifacts
 ```
 
-OAuth uses a Cloudflare KV namespace. Create it and add the returned namespace ID to the `OAUTH_KV` binding in `wrangler.jsonc` before deploying the dashboard:
+Dashboard OAuth is optional and uses a Cloudflare KV namespace. Only when enabling the dashboard OAuth flow, create the namespace and add its ID to the `OAUTH_KV` binding in `wrangler.jsonc`:
 
 ```sh
 npx wrangler kv namespace create soyuz-oauth
@@ -29,14 +29,11 @@ npx wrangler kv namespace create soyuz-oauth
 
 The checked-in `wrangler.jsonc` already contains a non-zero D1 `database_id`. Verify that it identifies the intended database before deploying. If you create a different D1 database, replace the configured ID with the `database_id` returned by Wrangler and keep the configured database name and Queue name as `soyuz-runs` unless you update the corresponding bindings at the same time.
 
-Set distinct production Worker secrets before the first deploy. Apply the initial migration as a separately authorized manual operation, generate Worker/binding types, then deploy once with an account administrator so the `soyuz` Worker is created:
+Set the baseline production Worker secrets before the first deploy. Apply the initial migration as a separately authorized manual operation, generate Worker/binding types, then deploy once with an account administrator so the `soyuz` Worker is created:
 
 ```sh
 npx wrangler secret put CLIENT_API_TOKEN
-npx wrangler secret put KASEKI_SUBMISSION_API_TOKEN
 npx wrangler secret put WORKER_API_TOKEN
-npx wrangler secret put GITHUB_OAUTH_CLIENT_ID
-npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET
 npx wrangler secret put SENKU_SOYUZ_API_TOKEN
 npm run db:migrate:remote
 npm run cf:types
@@ -45,11 +42,13 @@ npm run deploy
 
 The `SENKU_SOYUZ_API_TOKEN` secret must match the Soyuz machine identity configured on Senku. Soyuz binds to the Worker named `senku`; Senku must exist, be ready, and accept that identity before the Soyuz switchover is deployed. Soyuz no longer reads an OpenRouter key or model setting for JEV.
 
+Keep optional credentials out of the baseline setup. Only when enabling scoped Kaseki submissions, run `npx wrangler secret put KASEKI_SUBMISSION_API_TOKEN` and configure `KASEKI_SUBMISSION_IDENTITY` as a Worker variable. The dashboard OAuth flow is also opt-in: configure `GITHUB_OAUTH_CLIENT_ID` as a non-secret Worker variable and run `npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET` only when enabling that flow. `KIRISAME_API_KEY` is needed only for the authenticated Kirisame preflight or when publication dispatch is explicitly enabled; run `npx wrangler secret put KIRISAME_API_KEY` for that path. Keep it paired with the `soyuz` caller entry on Kirisame, and keep test and production values separate.
+
 The checked-in production pipeline deploys successful pushes to `main`. Merge a Soyuz switchover only after Senku's independent deployment and readiness checks have passed. The code has no backend feature flag or automatic provider fallback; deployment immediately routes dashboard JEV requests to Senku. See [Senku integration](SENKU-INTEGRATION.md) for the release gate and rollback procedure.
 
 `npm run db:migrate:remote` changes production D1 and requires D1 Edit access. Run it only with separate authorization from the Worker deployment. CI/CD never runs production migrations.
 
-Set `SOYUZ_ENVIRONMENT=production` and `SOYUZ_PUBLIC_URL` to the canonical HTTPS origin, such as `https://soyuz.example.com`, and set `SOYUZ_OAUTH_ALLOWED_GITHUB_IDS` to a comma-separated allowlist of numeric GitHub user IDs as Worker variables or secrets. `GET /utcp` uses this trusted configured origin to publish absolute tool URLs and rejects loopback origins in production; it never trusts inbound Host headers. Configure the GitHub OAuth App callback URL to `${SOYUZ_PUBLIC_URL}/oauth/callback`. The dashboard API and OAuth access tokens remain unavailable unless the `OAUTH_KV` binding, callback origin, OAuth credentials, and non-empty allowlist are configured. The dashboard continues to use its current GitHub OAuth implementation; the future Cloudflare Access migration is separate.
+Set `SOYUZ_ENVIRONMENT=production` and `SOYUZ_PUBLIC_URL` to the canonical HTTPS origin, such as `https://soyuz.example.com`. `GET /utcp` uses this trusted configured origin to publish absolute tool URLs and rejects loopback origins in production; it never trusts inbound Host headers. Only when enabling the existing dashboard OAuth flow, configure `SOYUZ_OAUTH_ALLOWED_GITHUB_IDS` as a comma-separated allowlist of numeric GitHub user IDs, the `OAUTH_KV` binding, the callback origin, and the GitHub OAuth credentials. Set the GitHub OAuth App callback URL to `${SOYUZ_PUBLIC_URL}/oauth/callback`. The dashboard continues to use its current GitHub OAuth implementation; the future Cloudflare Access migration is separate.
 
 After deploying the operator preflight route, configure `SOYUZ_OPERATOR_API_TOKEN` as a separate Worker secret through the approved secret manager. It must not equal the client, worker, or Kaseki submission token and must never be mounted on the Kaseki host or coding container. It authorizes only the read-only `POST /v1/operator/kirisame/preflight` check.
 
@@ -170,7 +169,7 @@ This verifies the Soyuz-to-Senku assessment path, not a Kaseki execution or Queu
 
 ## Worker configuration
 
-`wrangler.jsonc` declares the Worker entry point, compatibility date, D1 binding and database ID, Queue producer binding, R2 bucket, static dashboard assets, required secret names, structured observability, and cron triggers for minutely reconciliation/retention cleanup and daily OAuth cleanup. Add the `OAUTH_KV` namespace ID returned during bootstrap. Queue pull mode remains an external consumer configuration. The D1 ID is a resource identifier; account IDs and production credentials are not committed here.
+`wrangler.jsonc` declares the Worker entry point, compatibility date, D1 binding and database ID, Queue producer binding, R2 bucket, static dashboard assets, required secret names, structured observability, and cron triggers for minutely reconciliation/retention cleanup and daily OAuth cleanup. Add an `OAUTH_KV` namespace ID only when enabling dashboard OAuth. Queue pull mode remains an external consumer configuration. The D1 ID is a resource identifier; account IDs and production credentials are not committed here.
 
 Migrations `0002`–`0010` add run liveness, artifact indexing, origin-scoped idempotency, request-payload retention support, deletion outboxes, display IDs, JEV feedback, durable publication records, and JEV retry feedback. Migration `0011_unified_persistence_retention.sql` adds deterministic 90-day expiry, record schema and policy versions, artifact integrity/provenance metadata, aggregate byte enforcement and retention guards. Migration `0012_run_outcome_projection.sql` adds the validated JSON projection used to aggregate retained run outcomes inside D1. It is additive and preserves the existing result payloads.
 
@@ -180,7 +179,7 @@ The `0011` migration backfills deadlines from existing canonical run creation ti
 
 The Worker build that reads `0009` fails health checks if those tables are missing. The required order is: review migration impact, apply pending migrations to local D1 and pass migration tests, separately authorize and apply them to production D1, verify production migration history read-only, then promote Worker code. The main-branch workflow can deploy after merge, so do not merge or otherwise trigger that deployment until the production migration is complete. This implementation does not apply the remote migration.
 
-`wrangler.jsonc` declares the private `KIRISAME` Service Binding only in Soyuz, an exact allowlist for `CyanAutomation/somatic` PRs to `main`, and `PUBLICATION_DISPATCH_ENABLED=true`. Verify the active Worker binding and settings independently; a checked-in variable does not prove the deployed configuration. Keep the allowlist scoped, and verify callback compatibility and identical replay in a canonical-run canary after coordinated rollouts. Applying `0009` alone does not enable publishing. See the [Phase 2C.1 readiness snapshot](PHASE-2C1-READINESS.md) for the latest deployment evidence and its [Phase 2C.2 canary runbook](PHASE-2C1-READINESS.md#phase-2c2-canary-procedure).
+`wrangler.jsonc` declares the private `KIRISAME` Service Binding only in Soyuz, an exact allowlist, and `PUBLICATION_DISPATCH_ENABLED=false`. Verify the active Worker binding and settings independently; a checked-in variable does not prove the deployed configuration. Keep the allowlist scoped, and verify callback compatibility and identical replay in a canonical-run canary after coordinated rollouts. Applying `0009` alone does not enable publishing. See the [Phase 2C.1 readiness snapshot](PHASE-2C1-READINESS.md) for the latest deployment evidence and its [Phase 2C.2 canary runbook](PHASE-2C1-READINESS.md#phase-2c2-canary-procedure).
 
 Generate runtime and binding types after changing Wrangler bindings:
 
