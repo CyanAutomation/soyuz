@@ -51,7 +51,7 @@ For a Kirisame-routed run, Kaseki persists the route before execution, disables 
 
 ## State model and attempt fencing
 
-The one-minute scheduled Worker reconciliation materializes completed intents and processes due attempts only when a publisher is explicitly injected or dispatch is enabled with a binding. The checked-in production configuration sets dispatch enabled; verify the active Worker setting separately. Tests inject a local mock and do not contact GitHub.
+The one-minute scheduled Worker reconciliation materializes completed intents and processes due attempts only when a publisher is explicitly injected or dispatch is enabled with a binding. The checked-in production configuration leaves dispatch disabled; verify the active Worker setting separately. Tests inject a local mock and do not contact GitHub.
 
 The reservation is a D1 compare-and-set on publication ID, immutable fingerprint, eligible state/time, and the attempt limit. It sets a random UUIDv7 `attempt_id`, increments `attempt_count`, and writes its event in the same D1 batch. The lease is two minutes. Only the matching current attempt ID may write an RPC result. An expired lease is recorded as reconciled and replaced with a newer fence. A delayed result from an older attempt cannot overwrite the newer result or terminal state.
 
