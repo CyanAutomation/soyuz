@@ -4,7 +4,12 @@ import { buildSenkuInput } from "../src/jev/analysis";
 import { JEV_PROFILE_CONTRACTS, validatePinnedProfileVersion, type JevProfileId } from "../src/jev/profiles";
 import { JEV_PROFILE_IDS } from "../src/jev/profile-ids";
 import pinnedProfiles from "../src/jev/senku-profiles.v1.json";
-import { requestSenkuDecision, SenkuDecisionError, SENKU_REQUEST_TIMEOUT_MS } from "../src/jev/senku-client";
+import {
+  requestSenkuDecision,
+  requestSenkuDecisionViaRpc,
+  SenkuDecisionError,
+  SENKU_REQUEST_TIMEOUT_MS,
+} from "../src/jev/senku-client";
 
 const TOKEN = "senku-soyuz-test-token-value-long-enough";
 const TRIAGE_INPUT = { run: {
@@ -353,6 +358,64 @@ describe("Soyuz to Senku decision client", () => {
     await expect(requestSenkuDecision(environment(), "run_operations_triage_v1", TRIAGE_INPUT, timeout, 5))
       .rejects.toMatchObject({ code: "PROVIDER_TIMEOUT" });
     expect(SENKU_REQUEST_TIMEOUT_MS).toBeGreaterThan(30_000);
+  });
+
+  it("sends a bounded retry evaluation through the explicit RPC binding without a token or caller identity", async () => {
+    const response = await senkuResponse("run_retry_review_v1").json();
+    const binding = {
+      evaluateProfile: vi.fn(async (_request: Record<string, unknown>) => ({ status: 200, body: response })),
+    };
+    const input = { retryComparison: { source: { status: "failed" }, retry: { status: "completed" } } };
+
+    const result = await requestSenkuDecisionViaRpc(
+      binding as never,
+      "run_retry_review_v1",
+      input,
+      100,
+      "dec-00000000-0000-4000-8000-000000000003",
+    );
+
+    expect(result.answers).toEqual(validAnswers("run_retry_review_v1"));
+    expect(binding.evaluateProfile).toHaveBeenCalledTimes(1);
+    const call = binding.evaluateProfile.mock.calls[0]?.[0];
+    expect(call).toEqual({
+      schemaVersion: "1",
+      profileId: "run_retry_review_v1",
+      input,
+      correlationId: "dec-00000000-0000-4000-8000-000000000003",
+      deadlineAtMs: expect.any(Number),
+    });
+    expect(call).not.toHaveProperty("callerId");
+    expect(JSON.stringify(call)).not.toContain(TOKEN);
+  });
+
+  it("does not fall back when the RPC binding is missing, times out, or returns invalid output", async () => {
+    await expect(requestSenkuDecisionViaRpc(undefined as never, "run_retry_review_v1", {}, 5))
+      .rejects.toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
+
+    const oversizedRequest = { evaluateProfile: vi.fn(async () => ({ status: 200, body: {} })) };
+    await expect(requestSenkuDecisionViaRpc(oversizedRequest as never, "run_retry_review_v1", {
+      evidence: "x".repeat(128 * 1024),
+    }, 100))
+      .rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(oversizedRequest.evaluateProfile).not.toHaveBeenCalled();
+
+    const timeout = { evaluateProfile: vi.fn(() => new Promise<never>(() => undefined)) };
+    await expect(requestSenkuDecisionViaRpc(timeout as never, "run_retry_review_v1", {}, 5))
+      .rejects.toMatchObject({ code: "PROVIDER_TIMEOUT" });
+    expect(timeout.evaluateProfile).toHaveBeenCalledTimes(1);
+
+    const invalid = { evaluateProfile: vi.fn(async () => ({ status: 200, body: { answers: {} } })) };
+    await expect(requestSenkuDecisionViaRpc(invalid as never, "run_retry_review_v1", {}, 100))
+      .rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    expect(invalid.evaluateProfile).toHaveBeenCalledTimes(1);
+
+    const oversizedResponse = {
+      evaluateProfile: vi.fn(async () => ({ status: 200, body: { response: "x".repeat(64 * 1024) } })),
+    };
+    await expect(requestSenkuDecisionViaRpc(oversizedResponse as never, "run_retry_review_v1", {}, 100))
+      .rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+    expect(oversizedResponse.evaluateProfile).toHaveBeenCalledTimes(1);
   });
 
   it("classifies a timeout while reading the Senku response body", async () => {

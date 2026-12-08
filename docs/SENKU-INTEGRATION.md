@@ -8,6 +8,8 @@ Configure the Service Binding target in the environment's Worker configuration. 
 
 Configure a dedicated Soyuz client credential through the runtime's secret manager. The corresponding Senku identity must be provisioned with access only to the profiles required by Soyuz. Keep values out of repository settings, logs, test artifacts, and request payloads. Use the deployment system's credential-rotation procedure to overlap old and new values safely.
 
+The current production reference is `wrangler.jsonc` binding `SENKU` → service `senku`, with `SENKU_SOYUZ_API_TOKEN` retained as a required secret. Senku also retains the current `SENKU_SOYUZ_API_TOKEN` bearer identity and optional `SENKU_SOYUZ_API_TOKEN_NEXT` rotation slot. This change does not alter either production binding or secret declaration.
+
 The client sends an approved profile identifier and the structured input required by that profile. Senku constructs the profile questions and validates provider output. Soyuz does not send raw task prompts, repository URLs, event payloads, validation logs, artifacts, generated UI messages, caller-defined questions, model selections, or provider credentials.
 
 ## Profile mapping and evidence boundary
@@ -31,6 +33,8 @@ The client reserves time for local response validation and transport. Senku and 
 ## Dashboard compatibility and feedback
 
 The dashboard continues to use its existing authenticated decision route and approved profile identifier. OAuth, allowlist checks, authorization, and the existing per-user decision limiter remain in the request path. Senku-specific provider details are not exposed to the dashboard user.
+
+`requestSenkuDecisionViaRpc` is a dormant transport prototype for the fixture-only `SoyuzRoleEntrypoint` experiment. It is not called by the dashboard route and production `wrangler.jsonc` has no `SENKU_RPC` binding. A future candidate would be `SENKU_RPC` → service `senku`, named entrypoint `SoyuzRoleEntrypoint`; the production Senku Worker does not export that entrypoint. The RPC request contains no caller identity, and the helper never falls back to authenticated HTTP. A named entrypoint restricts available methods but does not authenticate the principal that can attach or change a binding. Keep the current token path until effective deployment permissions, including CI and Preview principals, are proven to preserve caller isolation.
 
 ## Deployment order and rollback
 
