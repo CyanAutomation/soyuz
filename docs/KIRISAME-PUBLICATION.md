@@ -1,6 +1,6 @@
 # Kirisame publication lifecycle
 
-Soyuz owns the durable publication authorization, state, retry schedule, and status projection. Kirisame owns GitHub App authentication and GitHub writes. The source configuration declares the private `KIRISAME` binding to `kirisame.PublisherEntrypoint`, an exact Somatic PR-to-`main` allowlist, and `PUBLICATION_DISPATCH_ENABLED=true`. Live Worker settings and versions must be independently checked; the source value is not deployment evidence. See the [Phase 2C.1 readiness snapshot](PHASE-2C1-READINESS.md) for verified migrations, host state, and remaining rollout gates. Keep the allowlist scoped and use canonical-run canaries with identical replay verification after coordinated producer and callback contract changes.
+Soyuz owns the durable publication authorization, state, retry schedule, and status projection. Kirisame owns GitHub App authentication and GitHub writes. The checked-in source configuration declares the private `KIRISAME` binding to `kirisame.PublisherEntrypoint`, an allowlist, and `PUBLICATION_DISPATCH_ENABLED=false`. Live Worker settings and versions must be independently checked; the source value is not deployment evidence. See the [Phase 2C.1 readiness snapshot](PHASE-2C1-READINESS.md) for verified migrations, host state, and remaining rollout gates. Keep the allowlist scoped and use canonical-run canaries with identical replay verification after coordinated producer and callback contract changes.
 
 ## Lifecycle and state model
 

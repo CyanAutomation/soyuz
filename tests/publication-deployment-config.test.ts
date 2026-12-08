@@ -15,7 +15,7 @@ describe('Kirisame staged caller configuration', () => {
     expect(kirisame).toEqual({ binding: 'KIRISAME', service: 'kirisame', entrypoint: 'PublisherEntrypoint' });
     expect(config.vars.PUBLICATION_DISPATCH_ENABLED).toBe('false');
     expect(config.vars.KIRISAME_CALLER_ID).toBe('soyuz');
-    expect(config.secrets.required).toContain('KIRISAME_API_KEY');
+    expect(config.secrets.required).not.toContain('KIRISAME_API_KEY');
     expect(rules).toEqual([{
       owner: STAGED_CANARY_TARGET.owner,
       name: STAGED_CANARY_TARGET.repository,

@@ -74,6 +74,6 @@
     "crons": ["*/1 * * * *", "0 3 * * *"]
   },
   "secrets": {
-    "required": ["CLIENT_API_TOKEN", "WORKER_API_TOKEN", "SENKU_SOYUZ_API_TOKEN", "KIRISAME_API_KEY"]
+    "required": ["CLIENT_API_TOKEN", "WORKER_API_TOKEN", "SENKU_SOYUZ_API_TOKEN"]
   }
 }

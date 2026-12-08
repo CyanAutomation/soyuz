@@ -94,7 +94,7 @@ The dashboard's shared design tokens, page headers, toolbars, cards, badges, and
 
 The execution state machine remains unchanged. Kirisame publication has its own `pending`, `publishing`, `published`, `retryable_failure`, and `blocked` states, attempt leases, immutable request fingerprint, and append-only events. The scheduler uses a D1 compare-and-set and bounded retry backoff. It sends the same request and publication ID after uncertain outcomes. `/v1/runs/:id/publication` is a client-authenticated, read-only projection; it does not expose manifests or storage keys. Legacy Kaseki `publishedUrl` remains visible on the run and is never republished.
 
-The source configuration declares a private `KIRISAME` binding and an exact Somatic PR-to-`main` allowlist, with `PUBLICATION_DISPATCH_ENABLED=true`. Production Worker settings require independent verification; source configuration alone does not prove a live binding or secret. Kaseki terminal callbacks can carry only bounded admission metadata, while classifier answers and request text stay on the host. Tests inject the `MockPublisherEntrypoint`; they do not contact GitHub. D1 migration `0009_durable_publications.sql` is additive and must be applied locally for tests; production history includes it.
+The checked-in source declares a private `KIRISAME` binding and an exact Somatic PR-to-`main` allowlist, with `PUBLICATION_DISPATCH_ENABLED=false`. Production Worker settings require independent verification; source configuration alone does not prove the active route or a secret binding. Kaseki terminal callbacks can carry only bounded admission metadata, while classifier answers and request text stay on the host. Tests inject the `MockPublisherEntrypoint`; they do not contact GitHub. D1 migration `0009_durable_publications.sql` is additive and must be applied locally for tests; production history includes it.
 
 ## Provisioning Cloudflare resources
 
@@ -104,18 +104,17 @@ Create a D1 database and Queue, then copy the D1 database ID into `wrangler.json
 npx wrangler d1 create soyuz-runs
 npx wrangler queues create soyuz-runs
 npx wrangler r2 bucket create soyuz-artifacts
-# Create the soyuz-oauth KV namespace and add its returned ID as OAUTH_KV in wrangler.jsonc.
 npx wrangler secret put CLIENT_API_TOKEN
-npx wrangler secret put KASEKI_SUBMISSION_API_TOKEN
 npx wrangler secret put WORKER_API_TOKEN
-npx wrangler secret put GITHUB_OAUTH_CLIENT_ID
-npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET
+npx wrangler secret put SENKU_SOYUZ_API_TOKEN
 # Only after separately authorizing a production D1 migration:
 npm run db:migrate:remote
 npm run deploy
 ```
 
-Set `SOYUZ_PUBLIC_URL` to the canonical public HTTPS origin, keep `SOYUZ_ENVIRONMENT=production`, set `SOYUZ_OAUTH_ALLOWED_GITHUB_IDS`, and configure (for Kaseki submission routing) `KASEKI_SUBMISSION_IDENTITY` as Worker variables or secrets. Local `.dev.vars` may set `SOYUZ_ENVIRONMENT=development` and `SOYUZ_PUBLIC_URL=http://127.0.0.1:8787`; only an explicitly configured loopback URL is accepted for local discovery. Keep `KASEKI_SUBMISSION_API_TOKEN` distinct from the general client and worker tokens. Apply remote D1 migrations only through the separately authorized migration procedure in the [deployment guide](docs/DEPLOYMENT.md).
+Set `SOYUZ_PUBLIC_URL` to the canonical public HTTPS origin and keep `SOYUZ_ENVIRONMENT=production`. Local `.dev.vars` may set `SOYUZ_ENVIRONMENT=development` and `SOYUZ_PUBLIC_URL=http://127.0.0.1:8787`; only an explicitly configured loopback URL is accepted for local discovery. Kaseki submission and dashboard OAuth credentials are opt-in; `GITHUB_OAUTH_CLIENT_ID` is a Worker variable, not a secret. Apply remote D1 migrations only through the separately authorized migration procedure in the [deployment guide](docs/DEPLOYMENT.md).
+
+For the opt-in Kaseki submission route, use `npx wrangler secret put KASEKI_SUBMISSION_API_TOKEN`. Configure dashboard OAuth only when needed: create the `soyuz-oauth` KV namespace and add its ID as `OAUTH_KV` in `wrangler.jsonc`, set `GITHUB_OAUTH_CLIENT_ID` as a Worker variable, and use `npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET`. `KIRISAME_API_KEY` is conditional on the authenticated preflight or explicit publication dispatch; it is excluded from baseline bootstrap.
 
 Enable the Queue's HTTP pull consumer for the Kaseki host separately in Cloudflare. See [deployment and secret setup](docs/DEPLOYMENT.md) and [Kaseki integration](docs/KASEKI-INTEGRATION.md) for the required pull permissions and acknowledgement contract.
 
