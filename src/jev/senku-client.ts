@@ -142,17 +142,6 @@ export async function requestSenkuDecisionViaRpc(
     throw new SenkuDecisionError("INVALID_REQUEST", undefined, correlationId);
   }
 
-  let encodedRequest: string | undefined;
-  try {
-    encodedRequest = JSON.stringify({ schemaVersion: "1", input });
-  } catch {
-    throw new SenkuDecisionError("INVALID_REQUEST", undefined, correlationId);
-  }
-  if (encodedRequest === undefined || new TextEncoder().encode(encodedRequest).byteLength > MAX_SENKU_REQUEST_BYTES) {
-    throw new SenkuDecisionError("INVALID_REQUEST", undefined, correlationId);
-  }
-
-  const signal = AbortSignal.timeout(timeoutMs);
   const marginMs = Math.min(1_000, Math.max(1, Math.floor(timeoutMs / 10)));
   const providerBudgetMs = Math.max(1, Math.min(30_000, timeoutMs - marginMs));
   const request: SenkuDecisionRpcCall = {
@@ -162,6 +151,17 @@ export async function requestSenkuDecisionViaRpc(
     correlationId,
     deadlineAtMs: Date.now() + providerBudgetMs,
   };
+  let encodedRequest: string | undefined;
+  try {
+    encodedRequest = JSON.stringify(request);
+  } catch {
+    throw new SenkuDecisionError("INVALID_REQUEST", undefined, correlationId);
+  }
+  if (encodedRequest === undefined || new TextEncoder().encode(encodedRequest).byteLength > MAX_SENKU_REQUEST_BYTES) {
+    throw new SenkuDecisionError("INVALID_REQUEST", undefined, correlationId);
+  }
+
+  const signal = AbortSignal.timeout(timeoutMs);
   let onAbort: (() => void) | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
     onAbort = () => reject(new SenkuDecisionError("PROVIDER_TIMEOUT", undefined, correlationId));
@@ -172,7 +172,8 @@ export async function requestSenkuDecisionViaRpc(
   let raw: unknown;
   try {
     raw = await Promise.race([binding.evaluateProfile(request), timeout]);
-  } catch {
+  } catch (error) {
+    if (error instanceof SenkuDecisionError) throw error;
     throw new SenkuDecisionError(signal.aborted ? "PROVIDER_TIMEOUT" : "PROVIDER_UNAVAILABLE", undefined, correlationId);
   } finally {
     if (onAbort) signal.removeEventListener("abort", onAbort);

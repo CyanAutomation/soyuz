@@ -418,6 +418,54 @@ describe("Soyuz to Senku decision client", () => {
     expect(oversizedResponse.evaluateProfile).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves a SenkuDecisionError thrown by the RPC binding", async () => {
+    const bindingError = new SenkuDecisionError("INVALID_REQUEST", undefined, "rpc-binding-error");
+    const binding = { evaluateProfile: vi.fn(async () => { throw bindingError; }) };
+
+    await expect(requestSenkuDecisionViaRpc(
+      binding,
+      "run_retry_review_v1",
+      {},
+      100,
+    )).rejects.toBe(bindingError);
+  });
+
+  it("counts the complete RPC envelope against the request size limit", async () => {
+    const maxRequestBytes = 128 * 1024;
+    const profileId = "run_retry_review_v1";
+    const correlationId = "rpc-envelope-size-".repeat(8);
+    const envelopeBytes = (input: Record<string, unknown>) => new TextEncoder().encode(JSON.stringify({
+      schemaVersion: "1",
+      profileId,
+      input,
+      correlationId,
+      deadlineAtMs: 1_800_000_000_000,
+    })).byteLength;
+    let low = 0;
+    let high = maxRequestBytes;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      const candidate = { evidence: "x".repeat(middle) };
+      const inputOnlyBytes = new TextEncoder().encode(JSON.stringify({ schemaVersion: "1", input: candidate })).byteLength;
+      if (inputOnlyBytes <= maxRequestBytes) low = middle;
+      else high = middle - 1;
+    }
+    const input = { evidence: "x".repeat(low) };
+    const inputOnlyBytes = new TextEncoder().encode(JSON.stringify({ schemaVersion: "1", input })).byteLength;
+    expect(inputOnlyBytes).toBeLessThanOrEqual(maxRequestBytes);
+    expect(envelopeBytes(input)).toBeGreaterThan(maxRequestBytes);
+
+    const binding = { evaluateProfile: vi.fn(async () => ({ status: 200, body: {} })) };
+    await expect(requestSenkuDecisionViaRpc(
+      binding,
+      profileId,
+      input,
+      100,
+      correlationId,
+    )).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(binding.evaluateProfile).not.toHaveBeenCalled();
+  });
+
   it("classifies a timeout while reading the Senku response body", async () => {
     const timeout = {
       fetch: vi.fn((request: Request) => Promise.resolve(new Response(new ReadableStream<Uint8Array>({
