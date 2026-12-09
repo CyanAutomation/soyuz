@@ -1,0 +1,5 @@
+{
+  "name": "senku-mock",
+  "main": "operator-synthetic-smoke-senku.mjs",
+  "compatibility_date": "2026-10-02"
+}

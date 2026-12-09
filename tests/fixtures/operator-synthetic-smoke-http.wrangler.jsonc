@@ -1,0 +1,23 @@
+{
+  "name": "soyuz-operator-synthetic-smoke-http",
+  "main": "../../src/index.ts",
+  "compatibility_date": "2026-10-02",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "vars": {
+    "SOYUZ_ENVIRONMENT": "test",
+    "SOYUZ_PUBLIC_URL": "https://soyuz.test",
+    "PUBLICATION_DISPATCH_ENABLED": "false",
+    "SOYUZ_SYNTHETIC_SMOKE_ENABLED": "true",
+    "SOYUZ_SYNTHETIC_SMOKE_EXPIRES_AT": ""
+  },
+  "services": [
+    { "binding": "SENKU", "service": "senku-mock" }
+  ],
+  "ratelimits": [
+    {
+      "name": "JEV_DECISION_LIMITER",
+      "namespace_id": "1003",
+      "simple": { "limit": 100, "period": 60 }
+    }
+  ]
+}

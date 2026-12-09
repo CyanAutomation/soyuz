@@ -6,6 +6,7 @@ import { requestSenkuDecision, SENKU_REQUEST_TIMEOUT_MS, SenkuDecisionError } fr
 
 export const OPERATOR_SYNTHETIC_SMOKE_PATH = "/v1/operator/synthetic/jev-smoke";
 export const OPERATOR_SYNTHETIC_SMOKE_MAX_WINDOW_MS = 5 * 60 * 1_000;
+export const OPERATOR_SYNTHETIC_SMOKE_BODY_READ_TIMEOUT_MS = 1_000;
 
 const PROFILE_ID = "run_operations_triage_v1";
 const RATE_LIMIT_KEY = "operator-synthetic-jev-smoke";
@@ -40,8 +41,16 @@ export async function handleOperatorSyntheticSmoke(
   const authError = await authorizeOperatorRequest(request, env, requestId);
   if (authError) return authError;
 
-  // Do not accept or parse any body, query parameter, profile, model, or fixture override.
-  if (url.search || request.body !== null) return smokeError(400, requestId, "INVALID_REQUEST");
+  // Reject query parameters before touching the stream. A non-null body can still be an empty stream.
+  if (url.search) return smokeError(400, requestId, "INVALID_REQUEST");
+  const bodyReadWindowMs = activationRemainingMs(env, Date.now());
+  if (bodyReadWindowMs === undefined) return smokeError(404, requestId, "NOT_FOUND");
+  const hasEmptyBody = await requestBodyHasNoBytes(
+    request,
+    Math.min(OPERATOR_SYNTHETIC_SMOKE_BODY_READ_TIMEOUT_MS, bodyReadWindowMs),
+  );
+  if (!hasEmptyBody) return smokeError(400, requestId, "INVALID_REQUEST");
+  if (activationRemainingMs(env, Date.now()) === undefined) return smokeError(404, requestId, "NOT_FOUND");
 
   let limit: { success: boolean };
   try {
@@ -99,6 +108,97 @@ function activationRemainingMs(env: Env, nowMs: number): number | undefined {
   if (!Number.isFinite(expiryMs) || new Date(expiryMs).toISOString() !== expiresAt) return undefined;
   const remainingMs = expiryMs - nowMs;
   return remainingMs > 0 && remainingMs <= OPERATOR_SYNTHETIC_SMOKE_MAX_WINDOW_MS ? remainingMs : undefined;
+}
+
+async function requestBodyHasNoBytes(request: Request, timeoutMs: number): Promise<boolean> {
+  if (request.body === null) return true;
+
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    reader = request.body.getReader();
+  } catch {
+    return false;
+  }
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<{ kind: "timeout" }>((resolve) => {
+    timeoutId = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
+  });
+  let abortListener: (() => void) | undefined;
+  const cancelled = new Promise<{ kind: "cancelled" }>((resolve) => {
+    if (request.signal.aborted) {
+      resolve({ kind: "cancelled" });
+      return;
+    }
+    abortListener = () => resolve({ kind: "cancelled" });
+    request.signal.addEventListener("abort", abortListener, { once: true });
+  });
+
+  try {
+    if (request.signal.aborted) {
+      cancelBodyReader(reader);
+      releaseBodyReader(reader);
+      return false;
+    }
+    while (true) {
+      let pending: Promise<ReadableStreamReadResult<Uint8Array>>;
+      try {
+        pending = reader.read();
+      } catch {
+        cancelBodyReader(reader);
+        releaseBodyReader(reader);
+        return false;
+      }
+
+      const result = await Promise.race([
+        pending.then(
+          (value) => ({ kind: "read" as const, value }),
+          () => ({ kind: "error" as const }),
+        ),
+        timeout,
+        cancelled,
+      ]);
+
+      if (result.kind === "timeout" || result.kind === "cancelled") {
+        cancelBodyReader(reader);
+        void pending.then(() => releaseBodyReader(reader), () => releaseBodyReader(reader));
+        return false;
+      }
+      if (result.kind === "error") {
+        cancelBodyReader(reader);
+        releaseBodyReader(reader);
+        return false;
+      }
+      if (result.value.done) {
+        releaseBodyReader(reader);
+        return !request.signal.aborted;
+      }
+      if (result.value.value.byteLength > 0) {
+        cancelBodyReader(reader);
+        releaseBodyReader(reader);
+        return false;
+      }
+    }
+  } finally {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+    if (abortListener) request.signal.removeEventListener("abort", abortListener);
+  }
+}
+
+function cancelBodyReader(reader: ReadableStreamDefaultReader<Uint8Array>): void {
+  try {
+    void reader.cancel().catch(() => {});
+  } catch {
+    // A failed cancellation still rejects the request; do not let it escape the handler.
+  }
+}
+
+function releaseBodyReader(reader: ReadableStreamDefaultReader<Uint8Array>): void {
+  try {
+    reader.releaseLock();
+  } catch {
+    // A timed-out read keeps its lock until its pending read settles.
+  }
 }
 
 function smokeError(status: number, requestId: string, code: string): Response {
