@@ -1,0 +1,8 @@
+{
+  "baseSha": "4b744aa54afb1d5acfc9436b8b9865febcb48127",
+  "readmeBlobSha": "98b66347ab5b709095e62e5d827e3ae9b901f7ac",
+  "oldLine": "These source counts are estimates. See docs/metrics.md for the scan limits and methodology.",
+  "approvedLine": "These source counts are estimates. See [docs/metrics.md](docs/metrics.md) for the scan limits and methodology.",
+  "title": "Link metrics methodology in README",
+  "body": "Turn the documented metrics methodology path into a relative link."
+}
