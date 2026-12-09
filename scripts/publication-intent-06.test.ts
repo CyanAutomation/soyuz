@@ -258,8 +258,9 @@ function makeTestacodaPublicationFixture(runId: string, artifactId: string) {
       },
     }],
   };
-  const manifestBytes = Buffer.from(JSON.stringify(manifest), "utf8");
-  const digest = `sha256:${createHash("sha256").update(canonicalJson(manifest)).digest("hex")}`;
+  const canonicalManifest = canonicalJson(manifest);
+  const manifestBytes = Buffer.from(canonicalManifest, "utf8");
+  const digest = `sha256:${createHash("sha256").update(canonicalManifest).digest("hex")}`;
   return { manifest, manifestBytes, digest };
 }
 
