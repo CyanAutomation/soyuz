@@ -10,6 +10,7 @@ import { handleWorkerPublication, handleClientPublicationStatus } from "./api/pu
 import { errorResponse, rateLimitedResponse } from "./api/http";
 import { handleWorkerCallbacks } from "./api/workers";
 import { handleKirisameOperatorPreflight } from "./api/operator-preflight";
+import { handleOperatorSyntheticSmoke } from "./api/operator-synthetic-smoke";
 import type { Env } from "./env";
 import { DEFAULT_RUN_ORIGIN, type RunOrigin } from "./application/runs";
 
@@ -106,6 +107,8 @@ export async function handleWorkerRequest(request: Request, env: Env, url: URL, 
 }
 
 export async function handleOperatorRequest(request: Request, env: Env, requestId: string): Promise<Response> {
+  const smokeResponse = await handleOperatorSyntheticSmoke(request, env, requestId);
+  if (smokeResponse) return smokeResponse;
   return await handleKirisameOperatorPreflight(request, env, requestId)
     ?? errorResponse(requestId, 404, "NOT_FOUND", "Route was not found");
 }
