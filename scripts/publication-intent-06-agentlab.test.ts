@@ -48,6 +48,16 @@ type IntentSnapshot = {
   updated_at: string;
 };
 
+test("[PUBLICATION-INTENT-06A] resets outbound counters between integration cases", () => {
+  githubOutboundRequests = 1;
+  githubOutboundWrites = 2;
+  inferenceOutboundRequests = 3;
+  resetOutboundRequestCounters();
+  assert.equal(githubOutboundRequests, 0);
+  assert.equal(githubOutboundWrites, 0);
+  assert.equal(inferenceOutboundRequests, 0);
+});
+
 if (!EXPORT_DIR) {
   test("[PUBLICATION-INTENT-06A] consumes the private Agentlab producer export through the real Soyuz Worker", {
     skip: "Set SOYUZ_AGENTLAB_EXPORT_DIR to the private four-file export.",
@@ -68,9 +78,7 @@ if (!EXPORT_DIR) {
     });
 
     const originalFetch = globalThis.fetch;
-    githubOutboundRequests = 0;
-    githubOutboundWrites = 0;
-    inferenceOutboundRequests = 0;
+    resetOutboundRequestCounters();
     globalThis.fetch = async (input, init) => {
       const inputUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const url = new URL(inputUrl);
@@ -100,6 +108,7 @@ if (!EXPORT_DIR) {
       assertIsolated(env);
 
       await t.test("persists one claim-bound intent and recovers an unobserved acknowledgement", async () => {
+        resetOutboundRequestCounters();
         await clearRun(env, producer);
         await seedRunAndClaim(harness, worker, env, producer);
         await uploadManifest(harness, producer);
@@ -155,6 +164,7 @@ if (!EXPORT_DIR) {
       });
 
       await t.test("rejects evidence from a superseded active claim with no eligible intent", async () => {
+        resetOutboundRequestCounters();
         await clearRun(env, producer);
         await seedRunAndClaim(harness, worker, env, producer);
         await uploadManifest(harness, producer);
@@ -192,6 +202,7 @@ if (!EXPORT_DIR) {
       });
 
       await t.test("rejects altered validation evidence with no eligible intent", async () => {
+        resetOutboundRequestCounters();
         await clearRun(env, producer);
         await seedRunAndClaim(harness, worker, env, producer);
         await uploadManifest(harness, producer);
@@ -212,6 +223,7 @@ if (!EXPORT_DIR) {
       });
 
       await t.test("confirms pre-authorization cancellation with no eligible intent", async () => {
+        resetOutboundRequestCounters();
         await clearRun(env, producer);
         await seedRunAndClaim(harness, worker, env, producer);
         await uploadManifest(harness, producer);
@@ -300,6 +312,12 @@ function readProducerBundle(directory: string) {
 
 function sha256(bytes: Uint8Array): string {
   return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+}
+
+function resetOutboundRequestCounters(): void {
+  githubOutboundRequests = 0;
+  githubOutboundWrites = 0;
+  inferenceOutboundRequests = 0;
 }
 
 function assertIsolated(env: WorkerEnv): void {
