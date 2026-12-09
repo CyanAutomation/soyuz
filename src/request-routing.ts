@@ -2,6 +2,7 @@ import { isBearerTokenConfigured } from "./auth/bearer";
 import { errorResponse, jsonResponse, requestIdFor } from "./api/http";
 import type { Env } from "./env";
 import { createUtcpManual } from "./utcp/manual";
+import { OPERATOR_SYNTHETIC_SMOKE_PATH } from "./api/operator-synthetic-smoke";
 import {
   handleAgentRequest,
   handleClientRequest,
@@ -61,6 +62,7 @@ function controlPlaneRoute(pathname: string, method: string): RequestRoute | nul
   if (pathname === "/docs") return "docs-redirect";
   if (pathname === "/docs/" || pathname.startsWith("/docs/") || pathname === "/openapi.json") return "docs-assets";
   if (pathname === "/v1/agent/runs" || pathname.startsWith("/v1/agent/runs/")) return "agent-api";
+  if (pathname === OPERATOR_SYNTHETIC_SMOKE_PATH) return "operator-api";
   if (pathname === "/v1/operator/kirisame/preflight" && method === "POST") return "operator-api";
   return null;
 }

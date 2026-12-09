@@ -42,6 +42,10 @@ export interface Env {
   KIRISAME_API_KEY?: string;
   /** Separate operator-only credential for the read-only Kirisame authorization preflight. */
   SOYUZ_OPERATOR_API_TOKEN?: string;
+  /** Optional smoke flag; absent or anything but "true" keeps the synthetic JEV route disabled. */
+  SOYUZ_SYNTHETIC_SMOKE_ENABLED?: string;
+  /** Canonical UTC expiry for a short synthetic JEV smoke activation window. */
+  SOYUZ_SYNTHETIC_SMOKE_EXPIRES_AT?: string;
   /** Durable publication dispatch remains off unless explicitly enabled. */
   PUBLICATION_DISPATCH_ENABLED?: string;
   /** JSON exact destination rules; absent or malformed configuration denies new intents. */

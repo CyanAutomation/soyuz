@@ -30,7 +30,7 @@ export async function handleKirisameOperatorPreflight(
   return projectPreflightResult(result, requestId);
 }
 
-async function authorizeOperatorRequest(request: Request, env: Env, requestId: string): Promise<Response | null> {
+export async function authorizeOperatorRequest(request: Request, env: Env, requestId: string): Promise<Response | null> {
   if (!isBearerTokenConfigured(env.SOYUZ_OPERATOR_API_TOKEN)) {
     return errorResponse(requestId, 503, "OPERATOR_AUTHENTICATION_UNAVAILABLE", "Operator preflight authentication is not configured.");
   }
