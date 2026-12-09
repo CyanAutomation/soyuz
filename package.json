@@ -12,7 +12,7 @@
     "postinstall": "node scripts/patch-a2ui-zod.mjs",
     "build": "tsc --noEmit -p tsconfig.browser.json && esbuild dashboard/app.ts --bundle --platform=browser --target=es2023 --format=esm --minify --outfile=public/dashboard/app.js && esbuild docs-ui/app.ts --bundle --platform=browser --target=es2023 --format=esm --minify --outfile=public/docs/app.js",
     "typecheck": "wrangler types && tsc --noEmit && tsc -p tsconfig.browser.json && tsc -p tsconfig.node.json",
-    "test": "vitest run && node --test scripts/runtime-credential-config.test.mjs scripts/operator-synthetic-smoke-http.test.ts",
+    "test": "vitest run && node --test scripts/runtime-credential-config.test.mjs scripts/operator-synthetic-smoke-http.test.ts scripts/publication-intent-06.test.ts",
     "test:kaseki": "vitest run tests/kaseki-protocol.test.ts",
     "test:cross-worker": "node --test scripts/senku-cross-worker.test.ts",
     "test:unit": "vitest run --config vitest.unit.config.ts",
