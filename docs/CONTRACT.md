@@ -108,7 +108,7 @@ The claim request's `callbackId` is also the per-attempt fencing token. New Kase
 
 ## Public endpoints
 
-Requirement IDs: `HEALTH-DB-01`, `RUN-READ-REST-01`, `CANCEL-QUEUED-01`, `CANCEL-RUNNING-01`.
+Requirement IDs: `HEALTH-DB-01`, `RUN-READ-REST-01`, `CANCEL-QUEUED-01`, `CANCEL-RUNNING-01`, `OPERATOR-JEV-SMOKE-01`.
 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
@@ -135,6 +135,13 @@ Requirement IDs: `HEALTH-DB-01`, `RUN-READ-REST-01`, `CANCEL-QUEUED-01`, `CANCEL
 | `GET /dashboard/api/me` | OAuth `soyuz:read` | Current allowlisted GitHub account login |
 | `GET /dashboard/api/outcomes` | OAuth `soyuz:read` | Aggregate outcome overview across all unexpired runs; per-run projections are capped at the 30 most recent |
 | `GET /dashboard/api/**` | OAuth `soyuz:read` | Dashboard run/event/artifact reads |
+| `POST /v1/operator/synthetic/jev-smoke` | Operator | Evaluate the fixed synthetic JEV fixture during a bounded activation window |
+
+### Operator synthetic smoke
+
+`POST /v1/operator/synthetic/jev-smoke` requires the operator bearer token and an enabled activation whose canonical expiry is within five minutes. It accepts no query parameters or body bytes. A null body or a stream that reaches EOF without yielding bytes is empty; Soyuz does not trust `Content-Length`, parse, or buffer this body. Query parameters are rejected before body reads. The body read is limited to the smaller of one second and the remaining activation time; non-empty data, a read error, timeout, or request cancellation returns `400 INVALID_REQUEST`. Soyuz rechecks activation after EOF and before calling Senku.
+
+Accepted requests use only the fixed nine-field `run_operations_triage_v1` fixture and the existing JEV rate limiter. The route does not read or mutate retained run state, enqueue work, or authorize publication. Production activation remains disabled by default.
 
 Run list APIs default to 30 and can be raised to 100; this pagination is independent of retention. The dashboard UI requests and displays only the 30 most recent runs, applying its search, status filter, and sort within that set. Run-associated requests, events, artifacts, outcomes, idempotency keys, and publication records expire at the canonical run creation time plus 90 days. APIs stop serving records at that exact boundary; the scheduled cleanup runs every minute and retries R2 object deletion through the durable outbox. Idempotency protection lasts for the same 90-day window and is not indefinite. `GET /v1/run-outcomes` aggregates all unexpired run summaries while limiting returned per-run projections to 100 and identifying truncation in its scope metadata. The dashboard outcomes endpoint preserves the all-retained aggregate while limiting its per-run projections to 30.
 

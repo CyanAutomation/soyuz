@@ -53,6 +53,124 @@ it("requires the existing operator authentication before the Senku binding", asy
   expect(jevDecisionLimiter.limit).not.toHaveBeenCalled();
 });
 
+it("does not read a query-bearing request body", async () => {
+  const senku = mockSenku("run_operations_triage_v1");
+  const { bindings, jevDecisionLimiter } = testEnv({ senku: senku.binding });
+  enableFor(bindings);
+  let bodyPulls = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull() { bodyPulls += 1; },
+  }, { highWaterMark: 0 });
+
+  const response = await handleRequest(operatorRequest(`${SMOKE_URL}?model=other`, { body }), bindings);
+
+  expect(response.status).toBe(400);
+  expect(bodyPulls).toBe(0);
+  expect(senku.fetch).not.toHaveBeenCalled();
+  expect(jevDecisionLimiter.limit).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["a stream that immediately reaches EOF", () => new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } })],
+  ["a zero-byte chunk followed by EOF", () => new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new Uint8Array(0)); controller.close(); } })],
+])("accepts %s and calls Senku once", async (_label, makeBody) => {
+  const senku = mockSenku("run_operations_triage_v1");
+  const { bindings, jevDecisionLimiter } = testEnv({ senku: senku.binding });
+  enableFor(bindings);
+
+  const response = await handleRequest(operatorRequest(SMOKE_URL, { body: makeBody() }), bindings);
+
+  expect(response.status).toBe(200);
+  expect(senku.fetch).toHaveBeenCalledOnce();
+  expect(jevDecisionLimiter.limit).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["a stream read error", () => new ReadableStream<Uint8Array>({ start(controller) { controller.error(new Error("body source failed")); } })],
+])("fails closed for %s before the rate limiter and Senku", async (_label, makeBody) => {
+  const senku = mockSenku("run_operations_triage_v1");
+  const { bindings, jevDecisionLimiter } = testEnv({ senku: senku.binding });
+  enableFor(bindings);
+
+  const response = await handleRequest(operatorRequest(SMOKE_URL, { body: makeBody() }), bindings);
+
+  expect(response.status).toBe(400);
+  expect(senku.fetch).not.toHaveBeenCalled();
+  expect(jevDecisionLimiter.limit).not.toHaveBeenCalled();
+});
+
+it("times out and cancels a stalled body read", async () => {
+  const senku = mockSenku("run_operations_triage_v1");
+  const { bindings, jevDecisionLimiter } = testEnv({ senku: senku.binding });
+  enableFor(bindings);
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull() {},
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+
+  const response = await handleRequest(operatorRequest(SMOKE_URL, { body }), bindings);
+  await Promise.resolve();
+
+  expect(response.status).toBe(400);
+  expect(cancelled).toBe(true);
+  expect(senku.fetch).not.toHaveBeenCalled();
+  expect(jevDecisionLimiter.limit).not.toHaveBeenCalled();
+});
+
+it("fails closed when the request is cancelled during a body read", async () => {
+  const senku = mockSenku("run_operations_triage_v1");
+  const { bindings, jevDecisionLimiter } = testEnv({ senku: senku.binding });
+  enableFor(bindings);
+  const abort = new AbortController();
+  const body = new ReadableStream<Uint8Array>({
+    pull() { abort.abort(); },
+  }, { highWaterMark: 0 });
+
+  const response = await handleRequest(operatorRequest(SMOKE_URL, { body, signal: abort.signal }), bindings);
+
+  expect(response.status).toBe(400);
+  expect(senku.fetch).not.toHaveBeenCalled();
+  expect(jevDecisionLimiter.limit).not.toHaveBeenCalled();
+});
+
+it("rechecks activation after an empty body finishes", async () => {
+  const senku = mockSenku("run_operations_triage_v1");
+  const { bindings, jevDecisionLimiter } = testEnv({ senku: senku.binding });
+  enableFor(bindings);
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      bindings.SOYUZ_SYNTHETIC_SMOKE_EXPIRES_AT = "2020-01-01T00:00:00.000Z";
+      controller.close();
+    },
+  }, { highWaterMark: 0 });
+
+  const response = await handleRequest(operatorRequest(SMOKE_URL, { body }), bindings);
+
+  expect(response.status).toBe(404);
+  expect(senku.fetch).not.toHaveBeenCalled();
+  expect(jevDecisionLimiter.limit).not.toHaveBeenCalled();
+});
+
+it("cancels the request body on the first non-empty chunk", async () => {
+  const senku = mockSenku("run_operations_triage_v1");
+  const { bindings, jevDecisionLimiter } = testEnv({ senku: senku.binding });
+  enableFor(bindings);
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode("x")); },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+
+  const response = await handleRequest(operatorRequest(SMOKE_URL, { body }), bindings);
+  await Promise.resolve();
+
+  expect(response.status).toBe(400);
+  expect(cancelled).toBe(true);
+  expect(senku.fetch).not.toHaveBeenCalled();
+  expect(jevDecisionLimiter.limit).not.toHaveBeenCalled();
+});
+
 it.each([
   ["query override", `${SMOKE_URL}?model=other`],
   ["body override", SMOKE_URL],
