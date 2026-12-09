@@ -2,7 +2,7 @@ import { authorizeOperatorRequest } from "./operator-preflight";
 import { errorResponse, jsonResponse, requestIdFor } from "./http";
 import type { Env } from "../env";
 import { JEV_PROFILE_CONTRACTS } from "../jev/profiles";
-import { requestSenkuDecision, SENKU_REQUEST_TIMEOUT_MS } from "../jev/senku-client";
+import { requestSenkuDecision, SENKU_REQUEST_TIMEOUT_MS, SenkuDecisionError } from "../jev/senku-client";
 
 export const OPERATOR_SYNTHETIC_SMOKE_PATH = "/v1/operator/synthetic/jev-smoke";
 export const OPERATOR_SYNTHETIC_SMOKE_MAX_WINDOW_MS = 5 * 60 * 1_000;
@@ -78,9 +78,15 @@ export async function handleOperatorSyntheticSmoke(
     const response = jsonResponse(200, { status: "completed", ...event });
     response.headers.set("cache-control", "no-store");
     return response;
-  } catch {
+  } catch (error: unknown) {
     const latencyMs = Math.max(0, Date.now() - startedAt);
-    console.info(JSON.stringify({ profileId: PROFILE_ID, profileVersion: PROFILE_VERSION, outcome: "error", latencyMs }));
+    const code = error instanceof SenkuDecisionError ? error.code : "UNEXPECTED_ERROR";
+    console.info(JSON.stringify({
+      profileId: PROFILE_ID,
+      profileVersion: PROFILE_VERSION,
+      outcome: { status: "error", code },
+      latencyMs,
+    }));
     return smokeError(502, requestId, "SMOKE_EVALUATION_FAILED");
   }
 }

@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   handleRequest,
   mockSenku,
@@ -143,4 +143,27 @@ it("does not invoke Senku if the existing rate limiter is unavailable", async ()
 
   expect(response.status).toBe(503);
   expect(senku.fetch).not.toHaveBeenCalled();
+});
+
+it("logs only a typed provider error outcome, without raw exception text", async () => {
+  const { bindings } = testEnv();
+  enableFor(bindings);
+  const sensitiveDetail = "sensitive provider exception text";
+  const failingFetch = vi.fn(async () => { throw new Error(sensitiveDetail); });
+  bindings.SENKU = { fetch: failingFetch } as unknown as typeof bindings.SENKU;
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+
+  const response = await handleRequest(operatorRequest(), bindings);
+  const serializedEvent = log.mock.calls[0]?.[0] as string;
+
+  expect(response.status).toBe(502);
+  expect(failingFetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(serializedEvent)).toMatchObject({
+    profileId: "run_operations_triage_v1",
+    profileVersion: "1",
+    outcome: { status: "error", code: "PROVIDER_UNAVAILABLE" },
+    latencyMs: expect.any(Number),
+  });
+  expect(serializedEvent).not.toContain(sensitiveDetail);
+  log.mockRestore();
 });
