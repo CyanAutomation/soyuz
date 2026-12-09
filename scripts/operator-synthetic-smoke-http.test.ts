@@ -100,11 +100,15 @@ async function senkuCalls(): Promise<number> {
 function rawRequest(options: RawRequest = {}): Promise<HttpResponse> {
   const socket = connect(Number(listenerUrl.port), listenerUrl.hostname);
   const path = options.path ?? SMOKE_PATH;
+  const extraHeaders = options.headers ?? [];
+  const hasAuthorizationOverride = extraHeaders.some(
+    (header) => header.split(":", 1)[0]?.trim().toLowerCase() === "authorization",
+  );
   const headers = [
     `Host: ${listenerUrl.host}`,
     "Connection: close",
-    `Authorization: Bearer ${OPERATOR_TOKEN}`,
-    ...(options.headers ?? []),
+    ...(hasAuthorizationOverride ? [] : [`Authorization: Bearer ${OPERATOR_TOKEN}`]),
+    ...extraHeaders,
   ];
   const request = [`POST ${path} HTTP/1.1`, ...headers, "", ""].join("\r\n") + (options.body ?? "");
 
