@@ -31,6 +31,15 @@ let providerCalls = 0;
 let providerRequest: Record<string, unknown> | undefined;
 let providerScenario: ProviderScenario = "success";
 
+test("strongly positive provider fixture rejects empty score criteria", () => {
+  assert.throws(
+    () => createProviderSuccessResponse({
+      questions: { quality: { type: "score", criteria: [] } },
+    }, "strongly_positive"),
+    /empty score criteria set/,
+  );
+});
+
 after(async () => {
   if (originalFetch) globalThis.fetch = originalFetch;
   if (server) await server.close();
@@ -53,7 +62,7 @@ test("Soyuz maps OpenRouter faults across the authenticated Senku Service Bindin
           vars: {
             SOYUZ_ENVIRONMENT: "development",
             SOYUZ_PUBLIC_URL: "https://soyuz.test",
-            SOYUZ_OAUTH_ALLOWED_GITHUB_IDS: "68898852,68898853,68898854",
+            SOYUZ_OAUTH_ALLOWED_GITHUB_IDS: "68898852,68898853,68898854,68898855",
             PUBLICATION_DISPATCH_ENABLED: "false",
           },
           services: [{ binding: "SENKU", service: "senku" }],
@@ -258,7 +267,9 @@ test("Soyuz maps OpenRouter faults across the authenticated Senku Service Bindin
         ? "68898853"
         : scenario.providerScenario === "timeout"
           ? "68898854"
-          : undefined;
+          : scenario.providerScenario === "strongly_positive"
+            ? "68898855"
+            : undefined;
       const scenarioAccessToken = isolatedGithubUserId
         ? await mintAccessToken(oauthFixture, soyuz, isolatedGithubUserId)
         : accessToken;

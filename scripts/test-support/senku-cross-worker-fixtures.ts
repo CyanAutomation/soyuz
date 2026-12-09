@@ -33,6 +33,7 @@ export function createProviderSuccessResponse(
         throw new Error("The provider mock received invalid score criteria.");
       }
       const criteria = question.criteria;
+      if (criteria.length === 0) throw new Error("The provider mock received an empty score criteria set.");
       const score = positive ? criteria.length - 1 : 0;
       const scoreKeys = criteria.map((_criterion, index) => String(index));
       answers[key] = {
