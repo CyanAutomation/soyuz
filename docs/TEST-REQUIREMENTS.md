@@ -141,6 +141,7 @@ Tests carry the IDs below in their `it()` names; one test may cover more than on
 | `ERRORS-01` | Invalid run requests return a stable 422 error response. | [Transport contract: errors](CONTRACT.md#errors) |
 | `PUBLICATION-INTENT-01` | New publication intents require the current authenticated worker and claim, a verified private manifest, matching host validation evidence, and an exact destination/base/mode allowlist. | [Kirisame publication lifecycle](KIRISAME-PUBLICATION.md#manifest-provenance-and-authorization) |
 | `PUBLICATION-INTENT-06` | The real local Soyuz Worker retains one claim-bound Testacoda intent across identical replay and leaves it pending with zero publisher attempts while dispatch is disabled. | [Publication manifest and intent](CONTRACT.md#publication-manifest-and-intent-additive-worker-contract) |
+| `PUBLICATION-INTENT-06A` | The real local Soyuz Worker accepts the owner-approved Agentlab manifest and validation evidence unchanged, fences stale claims, and leaves no intent after altered evidence or confirmed pre-authorization cancellation. | [Publication manifest and intent](CONTRACT.md#publication-manifest-and-intent-additive-worker-contract) |
 | `PUBLICATION-IMMUTABILITY-01` | Identical intent replay returns one stable publication ID; changed artifact, destination, mode, title, or body conflicts. | [Kirisame publication lifecycle](KIRISAME-PUBLICATION.md#immutable-request-identity) |
 | `PUBLICATION-LEGACY-01` | A legacy completion with `publishedUrl`, a failed run, or a cancelled run never creates a Kirisame publication. | [Kirisame publication lifecycle](KIRISAME-PUBLICATION.md#legacy-publication-compatibility) |
 | `PUBLICATION-STATE-01` | Publication failure and retry do not change a successful execution from `completed`. | [Kirisame publication lifecycle](KIRISAME-PUBLICATION.md#state-model-and-attempt-fencing) |
@@ -191,3 +192,15 @@ These tests protect implementation helpers and direct callers, but they do not r
 | `SERIALIZE-SHA256-01` | The SHA-256 helper returns the standard hexadecimal digest. |
 | `KASEKI-SIMULATOR-01` | The test-only Kaseki protocol simulator rejects unsupported Queue contract versions before making Soyuz requests. |
 | `KASEKI-SIMULATOR-DATA-01` | The test-only Kaseki protocol simulator reports malformed successful worker-read envelopes clearly. |
+
+## Private Agentlab producer export integration
+
+`PUBLICATION-INTENT-06A` uses the owner-approved four-file Agentlab #56 export from producer revision `38ad8d87b459f355ccb3572fe306b3a4df776391`, pinned to Testacoda base `4b744aa54afb1d5acfc9436b8b9865febcb48127` and README blob `98b66347ab5b709095e62e5d827e3ae9b901f7ac`. The test checks the exact file set, verifies the index's file digests and pins, uploads the original manifest bytes to the local Worker, and forwards the validation evidence object unchanged through the existing callback. `index.json` remains provenance; the Worker performs its normal run, claim, base, digest, and evidence checks. The standalone diff remains private and is checked against its pinned digest; Soyuz's consumer contract takes the manifest's file content.
+
+The bundle is not committed. Run the focused case with the private copy already available:
+
+```sh
+SOYUZ_AGENTLAB_EXPORT_DIR=/path/to/private/testacoda-producer-bundle npm run test:publication-intent-06-agentlab
+```
+
+Without `SOYUZ_AGENTLAB_EXPORT_DIR`, the case is skipped so ordinary CI does not substitute another fixture for the owner-approved export.
