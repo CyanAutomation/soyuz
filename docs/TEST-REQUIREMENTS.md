@@ -5,6 +5,7 @@ Tests carry the IDs below in their `it()` names; one test may cover more than on
 | ID | Requirement | Canonical source |
 | --- | --- | --- |
 | `PUBLICATION-DISPATCH-01` | The scheduled Worker sends the original authorized request to Kirisame, retries with the same identity and content after a lost acknowledgement, and skips cancelled or expired intents. | [Architecture: run lifecycle](ARCHITECTURE.md#run-lifecycle) |
+| `PUBLICATION-RESTART-01` | A pending, authorized Testacoda-shaped publication survives a Soyuz Worker reload in disposable D1/R2, keeps its publication identity and fingerprint, dispatches once to a recording fake, and leaves expired or cancelled work undispatched. | [Architecture: run lifecycle](ARCHITECTURE.md#run-lifecycle) |
 | `AUTH-MINIMUM-01` | Configured API tokens have a 16-character minimum. | [Deployment token configuration](DEPLOYMENT.md#api-token-configuration) |
 | `AUTH-REST-01` | Client and worker routes use separate credentials. | [Transport contract: worker reads and callbacks](CONTRACT.md#worker-reads-and-callbacks) |
 | `AUTH-ROTATE-GRACE-01` | Previous client and worker credentials are accepted only until their configured expiry. | [Deployment: API token configuration](DEPLOYMENT.md#api-token-configuration) |
@@ -228,3 +229,15 @@ For a private request file that Kirisame's test can consume, set the source dire
       npm exec --yes --package=node@26 -- npm run test:publication-intent-07-kirisame
 
 The capture is the request string received by the fake, without caller credentials. The test verifies the request fingerprint against the durable intent, then checks that a lost acknowledgement is retried byte-for-byte identically, a completed publication is not dispatched again, and cancelled or expired intents never reach the fake.
+
+## Synthetic publication recovery after Worker restart
+
+`PUBLICATION-RESTART-01` exercises the actual Soyuz Worker in a separate Wrangler test harness. It uses the checked-in synthetic Testacoda README and publication metadata, disposable local D1/R2, and a recording Kirisame service fake. The first Worker has dispatch disabled and leaves a single completed run's publication pending. The harness reloads the Worker with test-only dispatch enabled while preserving D1/R2; the reloaded Worker dispatches the same publication ID and request fingerprint once. Expired authorization and confirmed cancellation remain undispatched. The test has no Queue binding, provider credentials, production publisher, private export, or request capture.
+
+Run only this synthetic case with:
+
+```sh
+npm run test:publication-intent-08-restart-recovery
+```
+
+The separate released-worker checklist is in [TESTACODA-RELEASED-WORKER-CHECKLIST.md](TESTACODA-RELEASED-WORKER-CHECKLIST.md). It is prepared for a later approved workload and is not run by this recovery test.
