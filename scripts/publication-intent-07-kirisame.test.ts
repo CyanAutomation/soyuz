@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
-  existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync,
+  closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync,
+  writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { test } from "node:test";
@@ -464,13 +465,20 @@ function writePrivateCapture(pathValue: string, rawRequest: string): void {
   const parent = realpathSync(dirname(target));
   const parentMode = statSync(parent).mode & 0o777;
   assert.ok((parentMode & 0o077) === 0, "raw request capture directory must be owner-only");
-  assert.ok(!existsSync(target), "raw request capture must use a fresh private file");
-  writeFileSync(target, rawRequest, { encoding: "utf8", flag: "wx", mode: 0o600 });
-  const file = lstatSync(target);
-  assert.ok(file.isFile() && !file.isSymbolicLink());
-  assert.ok((file.mode & 0o600) === 0o600 && (file.mode & 0o077) === 0,
-    "raw request capture must be readable only by its owner");
-  assert.ok(readFileSync(target, "utf8") === rawRequest, "the capture file must preserve the sent request bytes");
+  const descriptor = openSync(target, "wx+", 0o600);
+  try {
+    writeFileSync(descriptor, rawRequest, { encoding: "utf8" });
+    const file = fstatSync(descriptor);
+    assert.ok(file.isFile(), "raw request capture must be a regular file");
+    assert.ok((file.mode & 0o600) === 0o600 && (file.mode & 0o077) === 0,
+      "raw request capture must be readable only by its owner");
+    const expected = Buffer.from(rawRequest, "utf8");
+    const captured = Buffer.alloc(expected.byteLength);
+    assert.equal(readSync(descriptor, captured, 0, captured.byteLength, 0), captured.byteLength);
+    assert.ok(captured.equals(expected), "the capture file must preserve the sent request bytes");
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 async function clearRun(env: WorkerEnv, producer: ProducerBundle): Promise<void> {
