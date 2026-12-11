@@ -4,6 +4,7 @@ Tests carry the IDs below in their `it()` names; one test may cover more than on
 
 | ID | Requirement | Canonical source |
 | --- | --- | --- |
+| `PUBLICATION-DISPATCH-01` | The scheduled Worker sends the original authorized request to Kirisame, retries with the same identity and content after a lost acknowledgement, and skips cancelled or expired intents. | [Architecture: run lifecycle](ARCHITECTURE.md#run-lifecycle) |
 | `AUTH-MINIMUM-01` | Configured API tokens have a 16-character minimum. | [Deployment token configuration](DEPLOYMENT.md#api-token-configuration) |
 | `AUTH-REST-01` | Client and worker routes use separate credentials. | [Transport contract: worker reads and callbacks](CONTRACT.md#worker-reads-and-callbacks) |
 | `AUTH-ROTATE-GRACE-01` | Previous client and worker credentials are accepted only until their configured expiry. | [Deployment: API token configuration](DEPLOYMENT.md#api-token-configuration) |
@@ -204,3 +205,26 @@ SOYUZ_AGENTLAB_EXPORT_DIR=/path/to/private/testacoda-producer-bundle npm run tes
 ```
 
 Without `SOYUZ_AGENTLAB_EXPORT_DIR`, the case is skipped so ordinary CI does not substitute another fixture for the owner-approved export.
+
+## Agentlab to Kirisame private request capture
+
+The focused test starts from the unchanged verified #170 export, seeds its corresponding run and active claim in local D1, stores the original manifest in local R2, and submits the unchanged validation evidence through the real Worker. It captures the exact JSON string received by the test-only Kirisame service binding. The request body is written only when SOYUZ_KIRISAME_CAPTURE_PATH points to a fresh file in an owner-only directory outside the checkout. The raw request and export are never written to the repository or printed.
+
+Redacted producer provenance:
+
+- Rusty Fossil revision: 38ad8d87b459f355ccb3572fe306b3a4df776391 (Agentlab ARM64).
+- Testacoda base: 4b744aa54afb1d5acfc9436b8b9865febcb48127.
+- README base blob: 98b66347ab5b709095e62e5d827e3ae9b901f7ac.
+- change.diff SHA-256: 0a1d68de3ae5a97f67bcfe5d45877cd27934fe09daf001358038789295ff2bfc.
+- manifest.json SHA-256: 78f7e530420f59ce000dfca69f9d7219e5cc3f1ea4717105e10cd52933b19686.
+- validation-evidence.json SHA-256: d2b03270f7f3cca6e014434eaaf20b053dd1f49e60c129a28dee968ba1e15e33.
+
+For a private request file that Kirisame's test can consume, set the source directory to the existing verified export and choose a fresh capture path:
+
+    capture_dir=$(mktemp -d /tmp/soyuz-kirisame.XXXXXX)
+    chmod 700 "$capture_dir"
+    SOYUZ_AGENTLAB_EXPORT_DIR=/path/to/private/testacoda-producer-bundle \
+    SOYUZ_KIRISAME_CAPTURE_PATH="$capture_dir/request.json" \
+      npm exec --yes --package=node@26 -- npm run test:publication-intent-07-kirisame
+
+The capture is the request string received by the fake, without caller credentials. The test verifies the request fingerprint against the durable intent, then checks that a lost acknowledgement is retried byte-for-byte identically, a completed publication is not dispatched again, and cancelled or expired intents never reach the fake.

@@ -1,0 +1,32 @@
+{
+  "name": "soyuz-publication-intent-07",
+  "main": "../../src/index.ts",
+  "compatibility_date": "2026-10-02",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "vars": {
+    "SOYUZ_ENVIRONMENT": "test",
+    "SOYUZ_PUBLIC_URL": "https://soyuz.test",
+    "PUBLICATION_DISPATCH_ENABLED": "true",
+    "KIRISAME_CALLER_ID": "soyuz",
+    "PUBLICATION_REPOSITORY_ALLOWLIST": "[{\"owner\":\"CyanAutomation\",\"name\":\"testacoda\",\"modes\":[\"pr\"],\"baseRefs\":[\"main\"]}]"
+  },
+  "services": [
+    { "binding": "SENKU", "service": "publication-intent-06-senku-mock" },
+    {
+      "binding": "KIRISAME",
+      "service": "publication-intent-07-kirisame-mock",
+      "entrypoint": "PublisherEntrypoint"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "soyuz-publication-intent-07",
+      "database_id": "77777777777777777777777777777777",
+      "migrations_dir": "../../migrations"
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "ARTIFACTS", "bucket_name": "soyuz-publication-intent-07-artifacts" }
+  ]
+}
