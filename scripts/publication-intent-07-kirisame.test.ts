@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
-  closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync,
-  writeFileSync,
+  closeSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync,
+  realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { test } from "node:test";
 import { createTestHarness, type WorkerHandle } from "wrangler";
 import { stableStringify } from "../src/lib/canonical-json.ts";
@@ -39,6 +40,23 @@ type IntentSnapshot = {
   worker_id: string; claim_callback_id: string; validation_event_id: string; state: string;
 };
 type FakeRecords = { requestCount: number; acceptedCount: number; requests: string[] };
+
+test("[PUBLICATION-HANDOFF-07D] rejects a capture path that uses a symlink into the checkout", () => {
+  const privateDirectory = mkdtempSync(join(tmpdir(), "soyuz-capture-path-"));
+  let repositoryDirectory: string | undefined;
+  try {
+    repositoryDirectory = mkdtempSync(join(process.cwd(), ".soyuz-capture-guard-"));
+    const repositoryAlias = join(privateDirectory, "repository");
+    symlinkSync(realpathSync(repositoryDirectory), repositoryAlias, "dir");
+    assert.throws(
+      () => writePrivateCapture(join(repositoryAlias, "capture.json"), "synthetic test value"),
+      /raw request capture must stay outside the repository/,
+    );
+  } finally {
+    if (repositoryDirectory) rmSync(repositoryDirectory, { recursive: true, force: true });
+    rmSync(privateDirectory, { recursive: true, force: true });
+  }
+});
 
 if (!EXPORT_DIR) {
   test("[PUBLICATION-HANDOFF-07] captures the verified request at the real local dispatch boundary", {
@@ -458,11 +476,20 @@ async function readFakeRecords(fake: WorkerHandle<any>): Promise<FakeRecords> {
   return await response.json() as FakeRecords;
 }
 
+function resolvePrivateCaptureLocation(pathValue: string): { target: string; parent: string } {
+  const requestedTarget = resolve(pathValue);
+  const parent = realpathSync(dirname(requestedTarget));
+  const target = resolve(parent, basename(requestedTarget));
+  const repositoryRoot = realpathSync(resolve(process.cwd()));
+  const relativeTarget = relative(repositoryRoot, target);
+  const targetIsInsideRepository = relativeTarget === ""
+    || (!isAbsolute(relativeTarget) && relativeTarget !== ".." && !relativeTarget.startsWith(".." + sep));
+  assert.ok(!targetIsInsideRepository, "raw request capture must stay outside the repository");
+  return { target, parent };
+}
+
 function writePrivateCapture(pathValue: string, rawRequest: string): void {
-  const target = resolve(pathValue);
-  const repositoryRoot = resolve(process.cwd()) + sep;
-  assert.ok(!target.startsWith(repositoryRoot), "raw request capture must stay outside the repository");
-  const parent = realpathSync(dirname(target));
+  const { target, parent } = resolvePrivateCaptureLocation(pathValue);
   const parentMode = statSync(parent).mode & 0o777;
   assert.ok((parentMode & 0o077) === 0, "raw request capture directory must be owner-only");
   const descriptor = openSync(target, "wx+", 0o600);
