@@ -1,7 +1,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 
-let requests = [];
-let accepted = new Map();
+const requests = [];
+const accepted = new Map();
 
 export class PublisherEntrypoint extends WorkerEntrypoint {
   async publish(requestJson, callerId, apiKey) {
@@ -43,6 +43,11 @@ export class PublisherEntrypoint extends WorkerEntrypoint {
 export default {
   fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path === "/__test/reset" && request.method === "POST") {
+      requests.length = 0;
+      accepted.clear();
+      return Response.json({ reset: true });
+    }
     if (path === "/__test/records" && request.method === "GET") {
       return Response.json({
         requestCount: requests.length,

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createTestHarness, type WorkerHandle } from "wrangler";
 import { stableStringify } from "../src/lib/canonical-json.ts";
 
@@ -21,6 +22,7 @@ const KIRISAME_API_KEY = "publication-intent-08-synthetic-kirisame-key";
 const WORKER_ID = "rusty-fossil-synthetic-testacoda-worker";
 const REPOSITORY_URL = "https://github.com/CyanAutomation/testacoda";
 const MOCK_NAME = "publication-intent-08-kirisame-mock";
+const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 const WORKER_CONFIG = "tests/fixtures/publication-intent-08-restart.wrangler.jsonc";
 const MOCK_CONFIG = "tests/fixtures/publication-intent-08-kirisame-mock.wrangler.jsonc";
 
@@ -110,6 +112,7 @@ test("[PUBLICATION-INTENT-08] recovers pending Testacoda work after a Worker rel
     assertIsolated(env, false);
 
     const fake = harness.getWorker(MOCK_NAME);
+    await resetFakeRecords(fake);
     const recover = await createAuthorizedIntent(harness, worker, env, CASES.recover);
     await completeRun(harness, CASES.recover);
     const expired = await createAuthorizedIntent(harness, worker, env, CASES.expired);
@@ -165,6 +168,9 @@ test("[PUBLICATION-INTENT-08] recovers pending Testacoda work after a Worker rel
     );
 
     const fakeAfterRestart = harness.getWorker(MOCK_NAME);
+    await resetFakeRecords(fakeAfterRestart);
+    assert.equal((await readFakeRecords(fakeAfterRestart)).requestCount, 0,
+      "the reloaded harness phase starts with an empty recording fake");
     await worker.scheduled({ cron: "*/1 * * * *", scheduledTime: new Date() });
 
     const afterRecovery = await readFakeRecords(fakeAfterRestart);
@@ -244,7 +250,7 @@ function createHarness(dispatchEnabled: boolean): WorkerHarness {
 
 function createHarnessOptions(dispatchEnabled: boolean) {
   return {
-    root: process.cwd(),
+    root: REPO_ROOT,
     workers: [
       {
         configPath: WORKER_CONFIG,
@@ -269,7 +275,8 @@ function assertIsolated(env: TestEnv, dispatchEnabled: boolean): void {
   assert.equal(env.WORKER_API_TOKEN, WORKER_TOKEN);
   assert.equal(env.CLIENT_API_TOKEN, CLIENT_TOKEN);
   assert.equal(env.KIRISAME_API_KEY, KIRISAME_API_KEY);
-  assert.ok(readFileSync("wrangler.jsonc", "utf8").includes('"PUBLICATION_DISPATCH_ENABLED": "false"'),
+  assert.ok(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8")
+    .includes('"PUBLICATION_DISPATCH_ENABLED": "false"'),
     "production dispatch remains off");
 }
 
@@ -447,6 +454,12 @@ async function readFakeRecords(fake: WorkerHandle<any>): Promise<FakeRecords> {
   const response = await fake.fetch("https://kirisame.mock/__test/records");
   assert.equal(response.status, 200);
   return await response.json() as FakeRecords;
+}
+
+async function resetFakeRecords(fake: WorkerHandle<any>): Promise<void> {
+  const response = await fake.fetch("https://kirisame.mock/__test/reset", { method: "POST" });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { reset: true });
 }
 
 async function publicationEventCount(env: TestEnv, publicationId: string, eventType: string): Promise<number> {
