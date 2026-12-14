@@ -11,6 +11,7 @@ export default defineConfig({
     cloudflareTest(async () => ({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
+        d1Databases: { TESTACODA_DB: "soyuz-testacoda-fixture" },
         kvNamespaces: ["OAUTH_KV"],
         serviceBindings: {
           SENKU: async () => new Response(JSON.stringify({

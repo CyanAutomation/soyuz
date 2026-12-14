@@ -297,19 +297,28 @@ export async function insertOutcomeRunFixture(env: Env, id: string, createdAt: s
 }
 
 export async function clearDatabase(): Promise<void> {
-  await runtimeEnv.DB.batch([
-    runtimeEnv.DB.prepare("DELETE FROM publication_events"),
-    runtimeEnv.DB.prepare("DELETE FROM publications"),
-    runtimeEnv.DB.prepare("DELETE FROM publication_intents"),
-    runtimeEnv.DB.prepare("DELETE FROM publication_manifest_artifacts"),
-    runtimeEnv.DB.prepare("DELETE FROM run_events"),
-    runtimeEnv.DB.prepare("DELETE FROM artifact_deletion_queue"),
-    runtimeEnv.DB.prepare("DELETE FROM artifact_upload_metrics"),
-    runtimeEnv.DB.prepare("DELETE FROM artifact_reconciliation_metrics"),
-    runtimeEnv.DB.prepare("DELETE FROM artifact_reconciliation_state"),
-    runtimeEnv.DB.prepare("DELETE FROM run_idempotency_keys"),
-    runtimeEnv.DB.prepare("DELETE FROM jev_feedback"),
-    runtimeEnv.DB.prepare("DELETE FROM runs"),
+  await clearDatabaseTables(runtimeEnv.DB);
+}
+
+export async function clearTestacodaDatabase(): Promise<void> {
+  const database = (runtimeEnv as unknown as { TESTACODA_DB: D1Database }).TESTACODA_DB;
+  await clearDatabaseTables(database);
+}
+
+async function clearDatabaseTables(database: D1Database): Promise<void> {
+  await database.batch([
+    database.prepare("DELETE FROM publication_events"),
+    database.prepare("DELETE FROM publications"),
+    database.prepare("DELETE FROM publication_intents"),
+    database.prepare("DELETE FROM publication_manifest_artifacts"),
+    database.prepare("DELETE FROM run_events"),
+    database.prepare("DELETE FROM artifact_deletion_queue"),
+    database.prepare("DELETE FROM artifact_upload_metrics"),
+    database.prepare("DELETE FROM artifact_reconciliation_metrics"),
+    database.prepare("DELETE FROM artifact_reconciliation_state"),
+    database.prepare("DELETE FROM run_idempotency_keys"),
+    database.prepare("DELETE FROM jev_feedback"),
+    database.prepare("DELETE FROM runs"),
   ]);
 }
 
