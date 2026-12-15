@@ -55,7 +55,13 @@ function terminalOutcomeResult(data: TerminalOutcomeData): Record<string, unknow
   };
 }
 
-export async function handleWorkerCallbacks(request: Request, env: Env, url: URL, requestId: string): Promise<Response | null> {
+export async function handleWorkerCallbacks(
+  request: Request,
+  env: Env,
+  url: URL,
+  requestId: string,
+  options: { reconcilePublication?: boolean } = {},
+): Promise<Response | null> {
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts[0] !== "v1" || parts[1] !== "worker" || parts[2] !== "runs") return null;
   if (parts.length === 4 && request.method === "GET") {
@@ -97,11 +103,11 @@ export async function handleWorkerCallbacks(request: Request, env: Env, url: URL
     case "events":
       return event(request, env, runId, requestId);
     case "completed":
-      return completed(request, env, runId, requestId);
+      return completed(request, env, runId, requestId, options);
     case "failed":
-      return failed(request, env, runId, requestId);
+      return failed(request, env, runId, requestId, options);
     case "cancelled":
-      return cancelled(request, env, runId, requestId);
+      return cancelled(request, env, runId, requestId, options);
     default:
       return null;
   }
@@ -207,7 +213,13 @@ async function event(request: Request, env: Env, runId: string, requestId: strin
   }
 }
 
-async function completed(request: Request, env: Env, runId: string, requestId: string): Promise<Response> {
+async function completed(
+  request: Request,
+  env: Env,
+  runId: string,
+  requestId: string,
+  options: { reconcilePublication?: boolean },
+): Promise<Response> {
   try {
     const payload = await parseCallbackBody(
       request, requestId, WorkerCompletedSchema, "INVALID_WORKER_CALLBACK", "Completed callback failed validation",
@@ -216,7 +228,7 @@ async function completed(request: Request, env: Env, runId: string, requestId: s
     const result = terminalOutcomeResult(payload.data);
     await ensureCallbackIdAvailable(env, runId, payload.data.callbackId, "run.completed", payload.data.workerId, result);
     if (row.status === "completed") {
-      await reconcilePublicationEligibility(env, runId).catch(() => undefined);
+      if (options.reconcilePublication !== false) await reconcilePublicationEligibility(env, runId).catch(() => undefined);
       return successResponse(requestId, publicRun(row));
     }
     const now = new Date().toISOString();
@@ -233,14 +245,20 @@ async function completed(request: Request, env: Env, runId: string, requestId: s
       recordedAt: now,
       payload: result,
     }, { ...(payload.data.claimCallbackId ? { claimCallbackId: payload.data.claimCallbackId } : {}) });
-    await reconcilePublicationEligibility(env, runId).catch(() => undefined);
+    if (options.reconcilePublication !== false) await reconcilePublicationEligibility(env, runId).catch(() => undefined);
     return successResponse(requestId, publicRun(updated));
   } catch (error) {
     return callbackError(error, requestId);
   }
 }
 
-async function failed(request: Request, env: Env, runId: string, requestId: string): Promise<Response> {
+async function failed(
+  request: Request,
+  env: Env,
+  runId: string,
+  requestId: string,
+  options: { reconcilePublication?: boolean },
+): Promise<Response> {
   try {
     const payload = await parseCallbackBody(
       request, requestId, WorkerFailedSchema, "INVALID_WORKER_CALLBACK", "Failed callback failed validation",
@@ -282,14 +300,20 @@ async function failed(request: Request, env: Env, runId: string, requestId: stri
       ...(row.status === "claimed" ? { claimOwner: payload.data.workerId, claimNotExpiredAt: now } : {}),
       ...(payload.data.claimCallbackId ? { claimCallbackId: payload.data.claimCallbackId } : {}),
     });
-    await reconcilePublicationEligibility(env, runId).catch(() => undefined);
+    if (options.reconcilePublication !== false) await reconcilePublicationEligibility(env, runId).catch(() => undefined);
     return successResponse(requestId, publicRun(updated));
   } catch (error) {
     return callbackError(error, requestId);
   }
 }
 
-async function cancelled(request: Request, env: Env, runId: string, requestId: string): Promise<Response> {
+async function cancelled(
+  request: Request,
+  env: Env,
+  runId: string,
+  requestId: string,
+  options: { reconcilePublication?: boolean },
+): Promise<Response> {
   try {
     const payload = await parseCallbackBody(
       request, requestId, WorkerCancelledSchema, "INVALID_WORKER_CALLBACK", "Cancelled callback failed validation",
@@ -323,7 +347,7 @@ async function cancelled(request: Request, env: Env, runId: string, requestId: s
       ...(row.status === "claimed" ? { claimOwner: payload.data.workerId, claimNotExpiredAt: now } : {}),
       ...(payload.data.claimCallbackId ? { claimCallbackId: payload.data.claimCallbackId } : {}),
     });
-    await reconcilePublicationEligibility(env, runId).catch(() => undefined);
+    if (options.reconcilePublication !== false) await reconcilePublicationEligibility(env, runId).catch(() => undefined);
     return successResponse(requestId, publicRun(updated));
   } catch (error) {
     return callbackError(error, requestId);

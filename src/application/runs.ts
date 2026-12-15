@@ -267,7 +267,7 @@ async function markAdmissionQueued(env: Env, runId: string): Promise<RunAdmissio
       type: "run.queued",
       occurredAt: queuedAt,
       recordedAt: queuedAt,
-      payload: { queue: "soyuz-runs" },
+      payload: { queue: env.RUN_QUEUE_NAME ?? "soyuz-runs" },
     });
     return { row, statusCode: 202 };
   } catch {

@@ -3,6 +3,8 @@ import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 export interface Env {
   DB: D1Database;
   RUN_QUEUE: Queue;
+  /** Optional event label for a non-production queue adapter; defaults to soyuz-runs. */
+  RUN_QUEUE_NAME?: string;
   OAUTH_REGISTRATION_LIMITER: RateLimit;
   JEV_DECISION_LIMITER: RateLimit;
   SENKU: Fetcher;
@@ -50,4 +52,12 @@ export interface Env {
   PUBLICATION_DISPATCH_ENABLED?: string;
   /** JSON exact destination rules; absent or malformed configuration denies new intents. */
   PUBLICATION_REPOSITORY_ALLOWLIST?: string;
+  /** Dedicated Testacoda fixture bindings. Deliberately absent from production Wrangler config. */
+  TESTACODA_INTAKE_ENABLED?: string;
+  TESTACODA_DB?: D1Database;
+  TESTACODA_QUEUE?: Queue;
+  TESTACODA_QUEUE_NAME?: string;
+  TESTACODA_ARTIFACTS?: R2Bucket;
+  TESTACODA_CLIENT_API_TOKEN?: string;
+  TESTACODA_WORKER_API_TOKEN?: string;
 }
