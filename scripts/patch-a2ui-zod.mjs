@@ -1,4 +1,4 @@
-// A2UI 0.17.0 still targets the Zod 3 API. Keep Soyuz's security-reviewed
+// A2UI 0.18.0 still targets the Zod 3 API. Keep Soyuz's security-reviewed
 // Zod 4 override (PR #115) and use its v3 compatibility export in A2UI.
 // Only the pinned, lockfile-verified package's emitted JS is modified.
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ const packageRoot = path.join(root, "node_modules", "@a2ui", "web_core");
 const manifest = JSON.parse(readFileSync(path.join(packageRoot, "package.json"), "utf8"));
 // Keep this separate from the manifest/lockfile pin: relaxation would let a
 // dependency-only PR bypass review of upstream imports and the Zod API.
-const reviewedA2uiVersion = "0.17.0";
+const reviewedA2uiVersion = "0.18.0";
 if (manifest.version !== reviewedA2uiVersion || !manifest.dependencies?.zod?.startsWith("^3.")) {
   throw new Error(`Review the A2UI Zod compatibility adapter (installed A2UI ${manifest.version}, ` +
     `reviewed ${reviewedA2uiVersion}, upstream Zod ${manifest.dependencies?.zod ?? "undeclared"}).`);
