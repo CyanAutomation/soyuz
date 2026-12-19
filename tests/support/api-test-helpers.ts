@@ -233,11 +233,12 @@ export async function beginOAuthConsent(env: Env) {
   return { registration, authorize, consent, html, handle };
 }
 
-export async function approveOAuthConsent(env: Env, handle: string): Promise<Response> {
+export async function approveOAuthConsent(env: Env, handle: string, consent: Response): Promise<Response> {
   return handleRequest(new Request("https://soyuz.test/oauth/authorize", {
     method: "POST",
     headers: {
       origin: "null",
+      cookie: cookieHeader(consent),
       "sec-fetch-site": "same-origin",
       "content-type": "application/x-www-form-urlencoded",
     },
