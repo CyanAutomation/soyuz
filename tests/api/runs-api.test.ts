@@ -82,7 +82,7 @@ beforeEach(clearDatabase);
 
     const oauthInfo = vi.spyOn(console, "info").mockImplementation(() => undefined);
     try {
-      const approval = await approveOAuthConsent(bindings, flow.handle);
+      const approval = await approveOAuthConsent(bindings, flow.handle, flow.consent);
       expect(approval.status).toBe(302);
       expect(approval.headers.get("x-request-id")).toBeTruthy();
       expect(oauthInfo).toHaveBeenCalledOnce();
@@ -99,12 +99,29 @@ beforeEach(clearDatabase);
     }
   });
 
+  it("[OAUTH-CONSENT-BINDING-01] rejects approval without the browser consent cookie", async () => {
+    const { bindings } = testEnv({ oauth: true });
+    const flow = await beginOAuthConsent(bindings);
+    const response = await handleRequest(new Request("https://soyuz.test/oauth/authorize", {
+      method: "POST",
+      headers: {
+        origin: "null",
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({ handle: flow.handle, decision: "approve", scope: "soyuz:read" }),
+    }), bindings);
+    expect(response.status).toBe(400);
+    expect(response.headers.get("location")).toBeNull();
+  });
+
   it("[OAUTH-CALLBACK-01] exchanges GitHub authorization and redirects only a code to the approved client", async () => {
     const { bindings } = testEnv({ oauth: true });
     const oauthInfo = vi.spyOn(console, "info").mockImplementation(() => undefined);
     try {
       const flow = await beginOAuthConsent(bindings);
-      const approval = await approveOAuthConsent(bindings, flow.handle);
+      const approval = await approveOAuthConsent(bindings, flow.handle, flow.consent);
+      expect(approval.status).toBe(302);
       const githubAuthorize = new URL(approval.headers.get("location")!);
       const githubRequests: Array<{ url: string; init?: RequestInit }> = [];
       vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
