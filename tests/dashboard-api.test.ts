@@ -5,7 +5,7 @@ import { renderAuthUi } from "../dashboard/auth-ui.ts";
 import { revokeAccessToken } from "../dashboard/auth-api.ts";
 import { buildRunListPath, isActiveRunStatus } from "../dashboard/run-list.ts";
 import { safeHttpUrlForDisplay } from "../dashboard/ui/safe-url.ts";
-import { mergeRecentRunList, shouldRenderRunList } from "../dashboard/run-list-state.ts";
+import { mergeRecentRunList } from "../dashboard/run-list-state.ts";
 
 vi.mock("../dashboard/a2ui-renderer.js", () => ({
   A2uiDomRenderer: class {
@@ -68,9 +68,12 @@ interface FakeNode {
   open: boolean;
   dataset: DOMStringMap;
   attributes: Record<string, string>;
+  parentNode: FakeNode | null;
   classList: { toggle(name: string, force?: boolean): boolean };
   setAttribute(name: string, value: string): void;
   removeAttribute(name: string): void;
+  contains(node: FakeNode): boolean;
+  closest(selector: string): FakeNode | null;
   querySelector(selector: string): FakeNode | null;
   querySelectorAll(selector: string): FakeNode[];
   children: unknown[];
@@ -81,6 +84,7 @@ interface FakeNode {
   appendChild(child: unknown): unknown;
   replaceChildren(...children: unknown[]): void;
   click(): void;
+  focus(): void;
 }
 
 interface FakeResponse {
@@ -93,6 +97,8 @@ interface RecordedRequest {
   path: string;
   init: RequestInit;
 }
+
+let focusedFakeNode: FakeNode | null = null;
 
 describe("dashboard API responses", () => {
   it("[DASHBOARD-URL-PRIMITIVE-01] allows only sanitized HTTP(S) links", () => {
@@ -128,12 +134,6 @@ describe("dashboard API responses", () => {
     expect(refreshed.has("run-newest")).toBe(true);
     expect(refreshed.has("run-00")).toBe(false);
     expect([...refreshed.values()][0]?.runId).toBe("run-newest");
-  });
-
-  it("[DASHBOARD-RUN-LIST-STATE-02] preserves expanded details during a quiet first-page refresh", () => {
-    expect(shouldRenderRunList(true, 1)).toBe(false);
-    expect(shouldRenderRunList(true, 0)).toBe(true);
-    expect(shouldRenderRunList(false, 1)).toBe(true);
   });
 
   it("[DASHBOARD-PRESENTATION-01] uses one readable status catalog for filters and run cards", () => {
@@ -380,6 +380,88 @@ describe("dashboard application flows", () => {
     await vi.waitFor(() => expect(flattenText(nodeAt(nodes, "#runs"))).toContain("Run completed"));
   });
 
+  it("[DASHBOARD-RUN-REFRESH-FOCUS-01] restores a focused run action after a mocked background refresh", async () => {
+    const { nodes, run, requests, intervalCallbacks, setRunListResponse, documentStub } = await mountDashboard();
+    const details = findNodeBySummary(nodeAt(nodes, "#runs"), "View outcome, activity, and files");
+    details.open = true;
+    details.dispatch("toggle");
+    await vi.waitFor(() => expect(flattenText(details)).toContain("Run started"));
+    const previousAction = findNodeByClass(nodeAt(nodes, "#runs"), "run-card__copy-id");
+    previousAction.focus();
+    setRunListResponse([{ ...run, status: "completed", completedAt: "2026-10-18T12:02:00.000Z" }]);
+
+    intervalCallbacks[0]!();
+
+    await vi.waitFor(() => expect(requests.filter(({ path }) => path === "/dashboard/api/runs?limit=30")).toHaveLength(2));
+    await vi.waitFor(() => expect(findNodeByClass(nodeAt(nodes, "#runs"), "badge").textContent).toBe("Status: Completed"));
+    const refreshedAction = findNodeByClass(nodeAt(nodes, "#runs"), "run-card__copy-id");
+    expect(refreshedAction).not.toBe(previousAction);
+    expect(documentStub.activeElement).toBe(refreshedAction);
+    const refreshedDetails = findNodeBySummary(nodeAt(nodes, "#runs"), "View outcome, activity, and files");
+    expect(refreshedDetails.open).toBe(true);
+    expect(flattenText(refreshedDetails)).toContain("Run started");
+  });
+
+  it("[DASHBOARD-RUN-REFRESH-DETAILS-01] keeps expanded details rendered after a mocked manual refresh", async () => {
+    const { nodes, run, runId, setRunListResponse } = await mountDashboard();
+    const details = findNodeBySummary(nodeAt(nodes, "#runs"), "View outcome, activity, and files");
+    details.open = true;
+    details.dispatch("toggle");
+    await vi.waitFor(() => expect(flattenText(nodeAt(nodes, "#runs"))).toContain("Run started"));
+    setRunListResponse([{ ...run, status: "completed", completedAt: "2026-10-18T12:02:00.000Z" }]);
+
+    nodeAt(nodes, "#refresh").click();
+
+    await vi.waitFor(() => expect(findNodeByClass(nodeAt(nodes, "#runs"), "badge").textContent).toBe("Status: Completed"));
+    const refreshedDetails = findNodeBySummary(nodeAt(nodes, "#runs"), "View outcome, activity, and files");
+    expect(refreshedDetails.open).toBe(true);
+    expect(flattenText(refreshedDetails)).toContain("Validation passed");
+    expect(flattenText(refreshedDetails)).toContain("Run started");
+    expect(runId).toBeTruthy();
+  });
+
+  it("[DASHBOARD-RUN-REFRESH-DETAILS-02] renders an in-flight details response into the refreshed card", async () => {
+    const { nodes, run, runId, requests, intervalCallbacks, setRunListResponse, holdRunDetailsRequests } = await mountDashboard();
+    const releaseDetails = holdRunDetailsRequests();
+    const details = findNodeBySummary(nodeAt(nodes, "#runs"), "View outcome, activity, and files");
+    details.open = true;
+    details.dispatch("toggle");
+    await vi.waitFor(() => expect(requests.some(({ path }) => path === `/dashboard/api/runs/${runId}`)).toBe(true));
+    setRunListResponse([{ ...run, status: "completed", completedAt: "2026-10-18T12:02:00.000Z" }]);
+
+    intervalCallbacks[0]!();
+
+    await vi.waitFor(() => expect(findNodeByClass(nodeAt(nodes, "#runs"), "badge").textContent).toBe("Status: Completed"));
+    const refreshedDetails = findNodeBySummary(nodeAt(nodes, "#runs"), "View outcome, activity, and files");
+    expect(flattenText(refreshedDetails)).toContain("Loading run details");
+    releaseDetails();
+    await vi.waitFor(() => expect(flattenText(refreshedDetails)).toContain("Run started"));
+  });
+
+  it("[DASHBOARD-RUN-REFRESH-REMOVED-01] moves focus to the run list when its focused run disappears", async () => {
+    const { nodes, intervalCallbacks, setRunListResponse, documentStub } = await mountDashboard();
+    findNodeByClass(nodeAt(nodes, "#runs"), "run-card__copy-id").focus();
+    setRunListResponse([]);
+
+    intervalCallbacks[0]!();
+
+    await vi.waitFor(() => expect(nodeAt(nodes, "#run-count").textContent).toBe("No recent runs"));
+    expect(documentStub.activeElement).toBe(nodeAt(nodes, "#runs"));
+    expect(nodeAt(nodes, "#notice").textContent).toContain("The focused run is no longer visible");
+  });
+
+  it("[DASHBOARD-RUN-REFRESH-STATUS-01] announces the refreshed timestamp and run count independently", async () => {
+    const { nodes, run, setRunListResponse } = await mountDashboard();
+    setRunListResponse([{ ...run, status: "completed" }]);
+
+    nodeAt(nodes, "#refresh").click();
+
+    await vi.waitFor(() => expect(findNodeByClass(nodeAt(nodes, "#runs"), "badge").textContent).toBe("Status: Completed"));
+    expect(nodeAt(nodes, "#updated").textContent).toContain("Last refreshed");
+    expect(nodeAt(nodes, "#run-count").textContent).toBe("Showing 1 of 1 recent run");
+    expect(nodeAt(nodes, "#notice").textContent).toBe("");
+  });
+
   it("[DASHBOARD-PUBLISHED-URL-01] does not create links from active URL schemes", async () => {
     const { nodes } = await mountDashboard("javascript:alert(1)");
     const details = findNodeBySummary(nodeAt(nodes, "#runs"), "View outcome, activity, and files");
@@ -446,6 +528,7 @@ async function mountDashboard(
   runOverrides: Record<string, unknown> = {},
   includeSecondRun = false,
 ) {
+  focusedFakeNode = null;
   const nodes = new Map([
     ["#notice", createNode()],
     ["#runs", createNode()],
@@ -479,6 +562,9 @@ async function mountDashboard(
   };
   const requests: RecordedRequest[] = [];
   const intervalCallbacks: Array<() => void> = [];
+  let nextRunList: unknown[] | null = null;
+  let runDetailsRequestGate: Promise<void> | null = null;
+  let releaseRunDetailsRequestGate: (() => void) | null = null;
   const writeClipboard = vi.fn(async (_value: string) => {});
   const runId = "00000000-0000-4000-8000-000000000101";
   const initialEvents = Array.from({ length: 100 }, (_, index) => ({
@@ -522,6 +608,7 @@ async function mountDashboard(
   const recentRuns = includeSecondRun ? [run, secondRun] : [run];
   const fetcher = vi.fn(async (path: string, init: RequestInit = {}): Promise<FakeResponse> => {
     requests.push({ path, init });
+    if (runDetailsRequestGate && path.startsWith(`/dashboard/api/runs/${runId}`)) await runDetailsRequestGate;
     const requestBody = init.body instanceof URLSearchParams
       ? init.body
       : new URLSearchParams(typeof init.body === "string" ? init.body : "");
@@ -535,7 +622,7 @@ async function mountDashboard(
       improvementCategories: [], phaseDurations: [],
     });
     if (path === "/dashboard/api/analysis/feedback-summary") return jsonResponse({ profiles: [] });
-    if (path === "/dashboard/api/runs?limit=30") return jsonResponse({ runs: recentRuns, nextCursor: "cursor+/1" });
+    if (path === "/dashboard/api/runs?limit=30") return jsonResponse({ runs: nextRunList ?? recentRuns, nextCursor: "cursor+/1" });
     if (path === `/dashboard/api/runs/${runId}`) return jsonResponse({
       ...run,
       outcomeSummary: "Validation passed",
@@ -555,6 +642,7 @@ async function mountDashboard(
   });
   const documentStub = {
     visibilityState: "visible",
+    get activeElement() { return focusedFakeNode; },
     querySelector: (selector: string) => nodes.get(selector),
     createElement: (tagName: string) => createNode(tagName),
     addEventListener: vi.fn(),
@@ -577,7 +665,24 @@ async function mountDashboard(
   await vi.waitFor(() => expect(nodeAt(nodes, "#connect").textContent).toBe("Sign out"));
   await vi.waitFor(() => expect(nodeAt(nodes, "#runs").children).toHaveLength(recentRuns.length));
 
-  return { nodes, requests, intervalCallbacks, writeClipboard, documentStub, run, runId };
+  return {
+    nodes,
+    requests,
+    intervalCallbacks,
+    writeClipboard,
+    documentStub,
+    run,
+    runId,
+    setRunListResponse: (runs: unknown[]) => { nextRunList = runs; },
+    holdRunDetailsRequests: () => {
+      runDetailsRequestGate = new Promise<void>((resolve) => { releaseRunDetailsRequestGate = resolve; });
+      return () => {
+        releaseRunDetailsRequestGate?.();
+        runDetailsRequestGate = null;
+        releaseRunDetailsRequestGate = null;
+      };
+    },
+  };
 }
 
 function createNode(tagName = "DIV"): FakeNode {
@@ -594,6 +699,7 @@ function createNode(tagName = "DIV"): FakeNode {
     rel: "",
     open: false,
     dataset: {} as DOMStringMap,
+    parentNode: null,
     classList: {
       toggle(name: string, force?: boolean) {
         const classes = new Set(node.className.split(/\s+/).filter(Boolean));
@@ -606,6 +712,17 @@ function createNode(tagName = "DIV"): FakeNode {
     },
     setAttribute(name: string, value: string) { node.attributes[name] = value; },
     removeAttribute(name: string) { delete node.attributes[name]; },
+    contains(other: FakeNode) {
+      return node === other || node.children.some((child) => Boolean(child && typeof child === "object" && (child as FakeNode).contains(other)));
+    },
+    closest(selector: string) {
+      let current: FakeNode | null = node;
+      while (current) {
+        if (matchesFakeSelector(current, selector)) return current;
+        current = current.parentNode;
+      }
+      return null;
+    },
     querySelector(selector: string) { return findFakeNodes(node, selector)[0] ?? null; },
     querySelectorAll(selector: string) { return findFakeNodes(node, selector); },
     attributes: {} as Record<string, string>,
@@ -617,10 +734,22 @@ function createNode(tagName = "DIV"): FakeNode {
     dispatch(event: string, detail?: Event) {
       for (const callback of [...(this.listeners[event] ?? [])]) callback(detail);
     },
-    append(...children: unknown[]) { this.children.push(...children); },
-    appendChild(child: unknown) { this.children.push(child); return child; },
-    replaceChildren(...children: unknown[]) { this.children = [...children]; },
+    append(...children: unknown[]) {
+      this.children.push(...children);
+      for (const child of children) if (child && typeof child === "object") (child as FakeNode).parentNode = this;
+    },
+    appendChild(child: unknown) {
+      this.children.push(child);
+      if (child && typeof child === "object") (child as FakeNode).parentNode = this;
+      return child;
+    },
+    replaceChildren(...children: unknown[]) {
+      for (const child of this.children) if (child && typeof child === "object") (child as FakeNode).parentNode = null;
+      this.children = [...children];
+      for (const child of children) if (child && typeof child === "object") (child as FakeNode).parentNode = this;
+    },
     click() { this.dispatch("click"); },
+    focus() { focusedFakeNode = this; },
   };
   return node;
 }
@@ -661,15 +790,22 @@ function findNodes(root: FakeNode, tagName: string): FakeNode[] {
 }
 
 function findFakeNodes(root: FakeNode, selector: string): FakeNode[] {
-  const className = selector.startsWith(".") ? selector.slice(1) : null;
   const found: FakeNode[] = [];
   for (const child of root.children) {
     if (!child || typeof child !== "object") continue;
     const candidate = child as FakeNode;
-    if (className && candidate.className.split(/\s+/).includes(className)) found.push(candidate);
+    if (matchesFakeSelector(candidate, selector)) found.push(candidate);
     found.push(...findFakeNodes(candidate, selector));
   }
   return found;
+}
+
+function matchesFakeSelector(node: FakeNode, selector: string): boolean {
+  if (selector.startsWith(".")) return node.className.split(/\s+/).includes(selector.slice(1));
+  if (selector === "[data-focus-item-id]") return Boolean(node.dataset.focusItemId);
+  if (selector === "[data-focus-key]") return Boolean(node.dataset.focusKey);
+  if (selector === "[data-run-id]") return Boolean(node.dataset.runId);
+  return false;
 }
 
 function findNodeBySummary(root: FakeNode, text: string): FakeNode {

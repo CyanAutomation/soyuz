@@ -195,6 +195,8 @@ describe("shared dashboard UI components", () => {
     const metadata = disclosures.find((details) => details.querySelector("summary")?.textContent?.includes("technical ID and timestamps"));
 
     expect(card.tagName).toBe("ARTICLE");
+    expect(card.dataset.runId).toBe(run.runId);
+    expect(card.dataset.focusItemId).toBe(run.runId);
     expect(visibleCreated?.getAttribute("datetime")).toBe(run.createdAt);
     expect(visibleCreated?.textContent).toBeTruthy();
     expect(visibleCreated?.closest("details")).toBeNull();
@@ -202,10 +204,13 @@ describe("shared dashboard UI components", () => {
     expect(metadata?.textContent).toContain(run.runId);
     expect(metadata?.textContent).toContain("Started");
 
-    card.querySelector<HTMLButtonElement>('button[aria-label="Copy technical run ID"]')?.click();
+    const copyButton = card.querySelector<HTMLButtonElement>('button[aria-label="Copy technical run ID"]');
+    expect(copyButton?.dataset.focusKey).toBe("copy-id");
+    copyButton?.click();
     expect(onCopyId).toHaveBeenCalledWith(run.runId);
 
     const details = disclosures.find((item) => item.querySelector("summary")?.textContent === "View outcome, activity, and files")!;
+    expect(details.querySelector("summary")?.dataset.focusKey).toBe("run-details");
     details!.open = true;
     details!.dispatchEvent(new document.defaultView!.Event("toggle"));
     expect(onDetailsToggle).toHaveBeenCalledWith(run, details, expect.anything(), true);

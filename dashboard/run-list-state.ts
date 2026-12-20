@@ -18,7 +18,3 @@ export function mergeRecentRunList<T extends RunListRecord>(
     .slice(0, DASHBOARD_RECENT_RUN_LIMIT);
   return new Map(recent.map((run) => [run.runId, run]));
 }
-
-export function shouldRenderRunList(refreshFirstPage: boolean, expandedRunCount: number): boolean {
-  return !refreshFirstPage || expandedRunCount === 0;
-}
