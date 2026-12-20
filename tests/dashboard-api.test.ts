@@ -373,7 +373,7 @@ describe("dashboard application flows", () => {
     expect(flattenText(nodeAt(nodes, "#runs"))).toContain("Artifact upload report");
     expect(flattenText(nodeAt(nodes, "#runs"))).toContain("Uploaded Count 2");
     expect(flattenText(nodeAt(nodes, "#runs"))).toContain("Failed Count 1");
-    expect(flattenText(nodeAt(nodes, "#runs"))).toContain("No artifacts are available for this run.");
+    expect(flattenText(nodeAt(nodes, "#runs"))).toContain("No artifacts are available in Soyuz for this run.");
 
     findNodeByClass(nodeAt(nodes, "#runs"), "load-older-events").click();
     await vi.waitFor(() => expect(requests.some(({ path }) => path === `/dashboard/api/runs/${runId}/events?after=100&limit=100`)).toBe(true));
@@ -436,6 +436,30 @@ describe("dashboard application flows", () => {
     expect(flattenText(refreshedDetails)).toContain("Loading run details");
     releaseDetails();
     await vi.waitFor(() => expect(flattenText(refreshedDetails)).toContain("Run started"));
+  });
+
+  it("[DASHBOARD-RUN-REFRESH-DETAILS-03] allows details to reload when an in-flight run is pruned and re-added", async () => {
+    const { nodes, run, runId, requests, intervalCallbacks, setRunListResponse, holdRunDetailsRequests } = await mountDashboard();
+    const releaseDetails = holdRunDetailsRequests();
+    const details = findNodeBySummary(nodeAt(nodes, "#runs"), "View outcome, activity, and files");
+    details.open = true;
+    details.dispatch("toggle");
+    await vi.waitFor(() => expect(requests.filter(({ path }) => path === `/dashboard/api/runs/${runId}`)).toHaveLength(1));
+
+    setRunListResponse([]);
+    intervalCallbacks[0]!();
+    await vi.waitFor(() => expect(nodeAt(nodes, "#run-count").textContent).toBe("No recent runs"));
+
+    setRunListResponse([run]);
+    intervalCallbacks[0]!();
+    await vi.waitFor(() => expect(nodeAt(nodes, "#run-count").textContent).toBe("Showing 1 of 1 recent run"));
+    const readdedDetails = findNodeBySummary(nodeAt(nodes, "#runs"), "View outcome, activity, and files");
+    readdedDetails.open = true;
+    readdedDetails.dispatch("toggle");
+    await vi.waitFor(() => expect(requests.filter(({ path }) => path === `/dashboard/api/runs/${runId}`)).toHaveLength(2));
+
+    releaseDetails();
+    await vi.waitFor(() => expect(flattenText(readdedDetails)).toContain("Run started"));
   });
 
   it("[DASHBOARD-RUN-REFRESH-REMOVED-01] moves focus to the run list when its focused run disappears", async () => {

@@ -93,7 +93,7 @@ export function projectRunDetails(input: RunDetailsSurfaceInput): RunDetailsSurf
       summary,
       publicationSummary,
       eventsSummary: events.length === 0 ? "No activity has been recorded for this run yet." : `${events.length} event${events.length === 1 ? "" : "s"} shown`,
-      artifactsSummary: artifacts.length === 0 ? "No artifacts are available for this run." : `${artifacts.length} artifact${artifacts.length === 1 ? "" : "s"} available`,
+      artifactsSummary: artifacts.length === 0 ? "No artifacts are available in Soyuz for this run." : `${artifacts.length} artifact${artifacts.length === 1 ? "" : "s"} available`,
     },
     events,
     artifacts,

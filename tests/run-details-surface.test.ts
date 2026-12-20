@@ -54,6 +54,12 @@ describe("selected run A2UI surface", () => {
     expect(serialized).not.toContain("origin");
   });
 
+  it("describes an empty artifact list consistently with the run details card", () => {
+    const projection = projectRunDetails({ ...input, artifacts: [] });
+
+    expect(projection.selectedRun.artifactsSummary).toBe("No artifacts are available in Soyuz for this run.");
+  });
+
   it("uses a fixed validated template and exposes only run-scoped host actions", () => {
     const surface = createRunDetailsSurface({ showJevAction: true, showLoadMore: true });
     const validation = validateA2uiMessages(surface, { expectedSurfaceId: "soyuz-run-details" });

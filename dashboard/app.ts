@@ -107,7 +107,7 @@ let pendingRunReset = false;
 let runsById = new Map<string, DashboardRunSummary>();
 const expandedRunIds = new Set<string>();
 const runDetailsById = new Map<string, LoadedRunDetails>();
-const loadingRunDetailsById = new Set<string>();
+const loadingRunDetailsById = new Map<string, symbol>();
 const jevStatesByRunId = new Map<string, JevAssessmentState>();
 const loadingEventRunIds = new Set<string>();
 let publicationStatusAvailable = true;
@@ -363,6 +363,9 @@ function pruneRunUiState(retainedRuns: ReadonlyMap<string, DashboardRunSummary>)
     runDetailsRenderers.delete(runId);
     runDetailsById.delete(runId);
   }
+  for (const runId of [...loadingRunDetailsById.keys()]) {
+    if (!retainedRuns.has(runId)) loadingRunDetailsById.delete(runId);
+  }
 }
 
 async function loadOutcomeOverview(token: string): Promise<void> {
@@ -560,7 +563,8 @@ function renderRun(run: DashboardRunSummary): HTMLElement {
 async function loadRunDetails(runId: string, details: HTMLDetailsElement, content: HTMLElement): Promise<void> {
   const token = accessToken;
   if (!token || loadingRunDetailsById.has(runId)) return;
-  loadingRunDetailsById.add(runId);
+  const requestId = Symbol(runId);
+  loadingRunDetailsById.set(runId, requestId);
   renderRunDetailsLoading(details, content);
   try {
     const [detail, artifacts, eventPage] = await Promise.all([
@@ -568,13 +572,13 @@ async function loadRunDetails(runId: string, details: HTMLDetailsElement, conten
       apiJson<DashboardArtifactListResponse>(`/dashboard/api/runs/${encodeURIComponent(runId)}/artifacts`),
       apiJson<DashboardRunEventsResponse>(`/dashboard/api/runs/${encodeURIComponent(runId)}/events?limit=100`),
     ]);
-    if (token !== accessToken || !runsById.has(runId)) return;
+    if (token !== accessToken || !runsById.has(runId) || loadingRunDetailsById.get(runId) !== requestId) return;
     const loaded = { detail, artifacts: artifacts.artifacts, eventPage };
     runDetailsById.set(runId, loaded);
     const current = findMountedRunDetails(runId);
     if (current) renderLoadedRunDetails(current.details, current.content, loaded);
   } catch {
-    if (token !== accessToken || !runsById.has(runId)) return;
+    if (token !== accessToken || !runsById.has(runId) || loadingRunDetailsById.get(runId) !== requestId) return;
     const current = findMountedRunDetails(runId);
     if (!current) return;
     current.content.replaceChildren();
@@ -588,10 +592,13 @@ async function loadRunDetails(runId: string, details: HTMLDetailsElement, conten
     retry.addEventListener("click", () => void loadRunDetails(runId, current.details, current.content));
     current.content.append(error, retry);
   } finally {
-    if (token === accessToken) loadingRunDetailsById.delete(runId);
+    const isCurrentRequest = loadingRunDetailsById.get(runId) === requestId;
+    if (isCurrentRequest) loadingRunDetailsById.delete(runId);
     delete details.dataset.loading;
-    const current = findMountedRunDetails(runId);
-    if (current) delete current.details.dataset.loading;
+    if (isCurrentRequest) {
+      const current = findMountedRunDetails(runId);
+      if (current) delete current.details.dataset.loading;
+    }
   }
 }
 
