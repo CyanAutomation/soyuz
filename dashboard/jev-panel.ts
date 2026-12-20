@@ -1,4 +1,5 @@
 import { createActionButton, createBadge, createCard, setButtonBusy, setNotice, type NoticeTone } from "./ui/components.js";
+import { setListFocusKey } from "./ui/list-focus.js";
 import { defaultJevFailureMessage } from "./jev-errors.js";
 import { JEV_PROFILE_VIEWS, renderJevResult, type JevProfileId } from "./jev-renderer.js";
 
@@ -40,12 +41,12 @@ export function createJevAssessmentPanel(options: JevAssessmentPanelOptions): HT
   const explanation = ownerDocument.createElement("p");
   explanation.className = "jev-panel__description";
   explanation.textContent = "Run an explicit advisory assessment using Soyuz's bounded run projection. JEV does not change the run or publication.";
-  const assess = createActionButton("Assess with JEV", () => options.onAssess(options.runId, options.profileId), {
+  const assess = setListFocusKey(createActionButton("Assess with JEV", () => options.onAssess(options.runId, options.profileId), {
     variant: "secondary",
     className: "jev-panel__assess",
     disabled: options.state.status === "loading",
     ownerDocument,
-  });
+  }), "jev-assess");
   setButtonBusy(assess, options.state.status === "loading", "Assessing run…");
 
   const notice = ownerDocument.createElement("p");
@@ -74,14 +75,14 @@ export function createJevAssessmentPanel(options: JevAssessmentPanelOptions): HT
   feedback.hidden = options.state.status !== "complete" || !options.state.result;
   const feedbackPrompt = ownerDocument.createElement("p");
   feedbackPrompt.textContent = "Was this assessment useful?";
-  const helpful = createActionButton("Helpful", () => options.onFeedback("helpful"), {
+  const helpful = setListFocusKey(createActionButton("Helpful", () => options.onFeedback("helpful"), {
     disabled: Boolean(options.state.feedbackBusy) || options.state.rating === "helpful",
     ownerDocument,
-  });
-  const notHelpful = createActionButton("Not helpful", () => options.onFeedback("not_helpful"), {
+  }), "jev-feedback-helpful");
+  const notHelpful = setListFocusKey(createActionButton("Not helpful", () => options.onFeedback("not_helpful"), {
     disabled: Boolean(options.state.feedbackBusy) || options.state.rating === "not_helpful",
     ownerDocument,
-  });
+  }), "jev-feedback-not-helpful");
   const feedbackNotice = ownerDocument.createElement("p");
   feedbackNotice.className = "meta jev-panel__feedback-notice";
   feedbackNotice.setAttribute("role", "status");

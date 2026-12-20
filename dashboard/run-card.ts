@@ -3,6 +3,7 @@ import { calculateRunMetrics, formatDuration } from "./run-metrics.js";
 import { suggestedJevProfile } from "./jev-selection.js";
 import { createJevAssessmentPanel, type JevAssessmentState, type JevRating } from "./jev-panel.js";
 import type { JEV_PROFILE_ID } from "./jev-selection.js";
+import { setListFocusItemId, setListFocusKey } from "./ui/list-focus.js";
 import {
   formatMachineLabel,
   formatRepositoryName,
@@ -60,6 +61,8 @@ export interface RunCardOptions {
 export function createRunCard(run: DashboardRunSummary, options: RunCardOptions = {}): HTMLElement {
   const ownerDocument = options.ownerDocument ?? document;
   const { element: card, header, body, footer } = createCard({ className: "run-card" }, ownerDocument);
+  card.dataset.runId = run.runId;
+  setListFocusItemId(card, run.runId);
   header.className += " run-card__header";
   appendRunHeader(header, run, ownerDocument);
   appendRunFacts(body, run, options.now, ownerDocument);
@@ -187,7 +190,7 @@ function appendJevPanel(body: HTMLElement, run: DashboardRunSummary, options: Ru
 function appendRunMetadata(footer: HTMLElement, run: DashboardRunSummary, options: RunCardOptions, ownerDocument: Document): void {
   const metadata = ownerDocument.createElement("details");
   metadata.className = "run-card__metadata";
-  const summary = ownerDocument.createElement("summary");
+  const summary = setListFocusKey(ownerDocument.createElement("summary"), "run-metadata");
   summary.textContent = "More run metadata · technical ID and timestamps";
   const content = ownerDocument.createElement("div");
   content.className = "details-content";
@@ -209,7 +212,7 @@ function createTechnicalId(run: DashboardRunSummary, options: RunCardOptions, ow
   code.textContent = run.runId;
   technicalId.append(labelText, code);
 
-  const copyButton = ownerDocument.createElement("button");
+  const copyButton = setListFocusKey(ownerDocument.createElement("button"), "copy-id");
   copyButton.className = "button button--secondary run-card__copy-id";
   copyButton.type = "button";
   copyButton.textContent = "Copy ID";
@@ -230,7 +233,7 @@ function createMetadataFacts(run: DashboardRunSummary, ownerDocument: Document):
 function appendRunDetails(footer: HTMLElement, run: DashboardRunSummary, options: RunCardOptions, ownerDocument: Document): void {
   const details = ownerDocument.createElement("details");
   details.className = "run-card__details";
-  const summary = ownerDocument.createElement("summary");
+  const summary = setListFocusKey(ownerDocument.createElement("summary"), "run-details");
   summary.textContent = "View outcome, activity, and files";
   const content = ownerDocument.createElement("div");
   content.className = "details-content";

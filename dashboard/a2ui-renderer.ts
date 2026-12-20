@@ -3,6 +3,7 @@ import { MessageProcessor } from "@a2ui/web_core/processing";
 import { STRICT_VALIDATION } from "@a2ui/web_core/validating";
 import { basicCatalog } from "../a2ui/catalog";
 import { validateA2uiMessages, type A2uiActionName } from "../a2ui/protocol";
+import { setListFocusKey } from "./ui/list-focus.js";
 
 export interface DashboardA2uiAction {
   name: A2uiActionName;
@@ -139,7 +140,7 @@ export class A2uiDomRenderer {
   }
 
   private renderButton(surface: SurfaceModel, component: Component, contextPath: string): HTMLButtonElement {
-    const node = this.document.createElement("button");
+    const node = setListFocusKey(this.document.createElement("button"), `a2ui:${component.id}:${contextPath}`);
     node.className = `button ${component.properties.variant === "primary" ? "button--primary" : "button--secondary"}`;
     node.type = "button";
     const child = component.properties.child;

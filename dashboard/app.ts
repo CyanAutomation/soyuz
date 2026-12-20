@@ -15,6 +15,7 @@ import { createJevFeedbackOverviewCard, type JevFeedbackSummary } from "./jev-fe
 import { createRunDetailsSurface, projectRunDetails } from "./run-details-surface.js";
 import { DASHBOARD_REFRESH_INTERVAL_MS } from "./refresh-policy.js";
 import { safeHttpUrlForDisplay } from "./ui/safe-url.js";
+import { captureListFocus, restoreListFocus, setListFocusKey } from "./ui/list-focus.js";
 import {
   formatEventLabel,
   formatEventPayloadValue,
@@ -23,7 +24,7 @@ import {
   RUN_STATUS_OPTIONS,
 } from "./presentation.js";
 import { buildRunListPath, filterAndSortRuns, type RunSortOrder } from "./run-list.js";
-import { mergeRecentRunList, shouldRenderRunList } from "./run-list-state.js";
+import { mergeRecentRunList } from "./run-list-state.js";
 
 interface OAuthRegistration {
   client_id: string;
@@ -106,6 +107,7 @@ let pendingRunReset = false;
 let runsById = new Map<string, DashboardRunSummary>();
 const expandedRunIds = new Set<string>();
 const runDetailsById = new Map<string, LoadedRunDetails>();
+const loadingRunDetailsById = new Map<string, symbol>();
 const jevStatesByRunId = new Map<string, JevAssessmentState>();
 const loadingEventRunIds = new Set<string>();
 let publicationStatusAvailable = true;
@@ -230,6 +232,7 @@ async function signOut() {
   outcomeOverviewRenderer.clear();
   clearRunDetailsRenderers();
   runDetailsById.clear();
+  loadingRunDetailsById.clear();
   jevStatesByRunId.clear();
   loadingEventRunIds.clear();
   expandedRunIds.clear();
@@ -252,6 +255,7 @@ function clearLocalSession(message: string, tone: NoticeTone = "info"): void {
   stopRunRefresh();
   runsById = new Map();
   runDetailsById.clear();
+  loadingRunDetailsById.clear();
   jevStatesByRunId.clear();
   loadingEventRunIds.clear();
   expandedRunIds.clear();
@@ -324,12 +328,12 @@ function acceptRunListResponse(
 ): boolean {
   if (token !== accessToken || !Array.isArray(result.runs)) return false;
   runsById = mergeRecentRunList(runsById, result.runs, options.reset || Boolean(options.refreshFirstPage));
-  if (options.reset || options.refreshFirstPage) runDetailsById.clear();
+  pruneRunUiState(runsById);
   publicationStatusAvailable = result.publicationStatusAvailable !== false;
-  if (shouldRenderRunList(Boolean(options.refreshFirstPage), expandedRunIds.size)) renderRuns();
+  const focusMoved = renderRuns();
   renderRunOperations();
   updatedLabel.textContent = `Last refreshed ${new Date().toLocaleTimeString()}`;
-  setNotice("", "info");
+  if (!focusMoved) setNotice("", "info");
   return true;
 }
 
@@ -347,6 +351,21 @@ function finishRunListLoad(token: string, options: { quiet?: boolean }): void {
   if (!pendingRunReset) return;
   pendingRunReset = false;
   void loadRuns({ reset: true });
+}
+
+function pruneRunUiState(retainedRuns: ReadonlyMap<string, DashboardRunSummary>): void {
+  for (const runId of [...expandedRunIds]) {
+    if (!retainedRuns.has(runId)) expandedRunIds.delete(runId);
+  }
+  for (const runId of [...runDetailsById.keys()]) {
+    if (retainedRuns.has(runId)) continue;
+    runDetailsRenderers.get(runId)?.dispose();
+    runDetailsRenderers.delete(runId);
+    runDetailsById.delete(runId);
+  }
+  for (const runId of [...loadingRunDetailsById.keys()]) {
+    if (!retainedRuns.has(runId)) loadingRunDetailsById.delete(runId);
+  }
 }
 
 async function loadOutcomeOverview(token: string): Promise<void> {
@@ -370,10 +389,11 @@ async function loadOutcomeOverview(token: string): Promise<void> {
   ));
 }
 
-function renderRuns(): void {
+function renderRuns(): boolean {
   const loadedRuns = [...runsById.values()];
   const order = runSort.value as RunSortOrder;
   const runs = filterAndSortRuns(loadedRuns, runSearch.value, order, statusFilter.value || null);
+  const focusSnapshot = captureListFocus(runsSection, document.activeElement);
   clearRunDetailsRenderers();
   runsSection.replaceChildren(...runs.map(renderRun));
   if (runs.length === 0) {
@@ -390,6 +410,14 @@ function renderRuns(): void {
   runCount.textContent = loadedRuns.length === 0
     ? "No recent runs"
     : `Showing ${runs.length} of ${loadedRuns.length} recent ${runLabel}`;
+  const focusResult = restoreListFocus(runsSection, focusSnapshot, runsSection);
+  const focusMoved = focusResult === "missing-item" || focusResult === "missing-control";
+  if (focusResult === "missing-item") {
+    setNotice("The focused run is no longer visible. Focus moved to the recent runs list.", "info");
+  } else if (focusResult === "missing-control") {
+    setNotice("The focused action is no longer available. Focus moved to the recent runs list.", "info");
+  }
+  return focusMoved;
 }
 
 function renderRunOperations(): void {
@@ -522,50 +550,73 @@ function renderRun(run: DashboardRunSummary): HTMLElement {
       }
     },
   });
-  card.dataset.runId = run.runId;
   if (expandedRunIds.has(run.runId)) {
     const details = card.querySelector<HTMLDetailsElement>(".run-card__details");
     const content = details?.querySelector<HTMLElement>(".details-content");
     const cached = runDetailsById.get(run.runId);
     if (details && content && cached) renderLoadedRunDetails(details, content, cached);
+    else if (details && content && loadingRunDetailsById.has(run.runId)) renderRunDetailsLoading(details, content);
   }
   return card;
 }
 
 async function loadRunDetails(runId: string, details: HTMLDetailsElement, content: HTMLElement): Promise<void> {
   const token = accessToken;
-  if (!token || details.dataset.loading === "yes") return;
-  details.dataset.loading = "yes";
-  content.replaceChildren();
-  const loading = document.createElement("p");
-  loading.className = "meta";
-  loading.textContent = "Loading run details…";
-  content.append(loading);
+  if (!token || loadingRunDetailsById.has(runId)) return;
+  const requestId = Symbol(runId);
+  loadingRunDetailsById.set(runId, requestId);
+  renderRunDetailsLoading(details, content);
   try {
     const [detail, artifacts, eventPage] = await Promise.all([
       apiJson<DashboardRunDetail>(`/dashboard/api/runs/${encodeURIComponent(runId)}`),
       apiJson<DashboardArtifactListResponse>(`/dashboard/api/runs/${encodeURIComponent(runId)}/artifacts`),
       apiJson<DashboardRunEventsResponse>(`/dashboard/api/runs/${encodeURIComponent(runId)}/events?limit=100`),
     ]);
-    if (token !== accessToken) return;
+    if (token !== accessToken || !runsById.has(runId) || loadingRunDetailsById.get(runId) !== requestId) return;
     const loaded = { detail, artifacts: artifacts.artifacts, eventPage };
     runDetailsById.set(runId, loaded);
-    renderLoadedRunDetails(details, content, loaded);
+    const current = findMountedRunDetails(runId);
+    if (current) renderLoadedRunDetails(current.details, current.content, loaded);
   } catch {
-    if (token !== accessToken) return;
-    content.replaceChildren();
+    if (token !== accessToken || !runsById.has(runId) || loadingRunDetailsById.get(runId) !== requestId) return;
+    const current = findMountedRunDetails(runId);
+    if (!current) return;
+    current.content.replaceChildren();
     const error = document.createElement("p");
     error.className = "notice notice--danger";
     error.textContent = "We couldn't load this run's details. Please try again.";
-    const retry = document.createElement("button");
+    const retry = setListFocusKey(document.createElement("button"), "details-retry");
     retry.className = "button button--secondary";
     retry.type = "button";
     retry.textContent = "Try again";
-    retry.addEventListener("click", () => void loadRunDetails(runId, details, content));
-    content.append(error, retry);
+    retry.addEventListener("click", () => void loadRunDetails(runId, current.details, current.content));
+    current.content.append(error, retry);
   } finally {
+    const isCurrentRequest = loadingRunDetailsById.get(runId) === requestId;
+    if (isCurrentRequest) loadingRunDetailsById.delete(runId);
     delete details.dataset.loading;
+    if (isCurrentRequest) {
+      const current = findMountedRunDetails(runId);
+      if (current) delete current.details.dataset.loading;
+    }
   }
+}
+
+function renderRunDetailsLoading(details: HTMLDetailsElement, content: HTMLElement): void {
+  details.dataset.loading = "yes";
+  content.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "meta";
+  loading.textContent = "Loading run details…";
+  content.append(loading);
+}
+
+function findMountedRunDetails(runId: string): { details: HTMLDetailsElement; content: HTMLElement } | null {
+  const card = [...runsSection.querySelectorAll<HTMLElement>(".run-card")]
+    .find((item) => item.dataset.runId === runId);
+  const details = card?.querySelector<HTMLDetailsElement>(".run-card__details");
+  const content = details?.querySelector<HTMLElement>(".details-content");
+  return details && content ? { details, content } : null;
 }
 
 function renderLoadedRunDetails(details: HTMLDetailsElement, content: HTMLElement, loaded: LoadedRunDetails): void {
@@ -616,7 +667,7 @@ function renderLoadedRunDetails(details: HTMLDetailsElement, content: HTMLElemen
   }
   const publishedUrl = typeof loaded.detail.publishedUrl === "string" ? safeHttpUrlForDisplay(loaded.detail.publishedUrl) : null;
   if (publishedUrl) {
-    const link = document.createElement("a");
+    const link = setListFocusKey(document.createElement("a"), "published-url");
     link.href = publishedUrl;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
@@ -702,7 +753,7 @@ function appendRunSummary(container: HTMLElement, detail: DashboardRunDetail): v
   ], "data-list run-summary-facts");
   section.append(heading, summary, facts);
   if (publishedUrl) {
-    const link = document.createElement("a");
+    const link = setListFocusKey(document.createElement("a"), "summary-published-url");
     link.href = publishedUrl;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
@@ -733,7 +784,7 @@ function appendRunEvents(container: HTMLElement, runId: string, page: DashboardR
     appendRunEventItems(list, page.events);
     section.append(list);
     if (page.hasMore) {
-      const button = document.createElement("button");
+      const button = setListFocusKey(document.createElement("button"), "load-older-events");
       button.type = "button";
       button.className = "button button--secondary load-older-events";
       button.dataset.after = String(page.nextAfter);
@@ -812,7 +863,7 @@ function appendRunArtifacts(container: HTMLElement, runId: string, artifacts: Da
 }
 
 function createArtifactButton(runId: string, artifact: DashboardArtifact): HTMLButtonElement {
-  const button = document.createElement("button");
+  const button = setListFocusKey(document.createElement("button"), `artifact:${artifact.id}`);
   button.className = "button button--secondary artifact-link";
   button.type = "button";
   button.textContent = `Download ${artifact.name} (${formatBytes(artifact.size)})`;
@@ -916,7 +967,7 @@ function stopRunRefresh(): void {
 }
 
 async function refreshRunsInBackground(): Promise<void> {
-  if (!accessToken || document.visibilityState !== "visible" || expandedRunIds.size > 0) return;
+  if (!accessToken || document.visibilityState !== "visible") return;
   await loadRuns({ reset: false, quiet: true, refreshFirstPage: true });
 }
 
