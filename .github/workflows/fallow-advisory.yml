@@ -35,15 +35,12 @@ jobs:
         run: |
           set -euo pipefail
           base="$(git merge-base HEAD "$PR_BASE_SHA")"
-          printf 'Fallow merge base: `%s`\n' "$base" >> "$GITHUB_STEP_SUMMARY"
-          if npm run health:changed -- --base "$base" --gate new-only; then
-            printf 'Fallow verdict: pass\n' >> "$GITHUB_STEP_SUMMARY"
-          else
-            status=$?
-            if [[ "$status" == 1 ]]; then
-              printf 'Fallow verdict: introduced findings (see audit output).\n' >> "$GITHUB_STEP_SUMMARY"
-            else
-              printf 'Fallow audit could not complete (exit %s).\n' "$status" >> "$GITHUB_STEP_SUMMARY"
-            fi
-            exit "$status"
-          fi
+          printf 'Fallow merge base: %s\n' "$base" >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          npm run health:changed -- --base "$base" --gate new-only || status=$?
+          case "$status" in
+            0) printf 'Fallow verdict: no blocking findings.\n' >> "$GITHUB_STEP_SUMMARY" ;;
+            1) printf 'Fallow verdict: introduced findings (see audit output).\n' >> "$GITHUB_STEP_SUMMARY" ;;
+            *) printf 'Fallow audit could not complete (exit %s).\n' "$status" >> "$GITHUB_STEP_SUMMARY" ;;
+          esac
+          exit "$status"
