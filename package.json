@@ -40,7 +40,7 @@
     "@utcp/sdk": "^1.2.0",
     "ajv": "^8.20.0",
     "esbuild": "^0.28.2",
-    "fallow": "3.57.0",
+    "fallow": "3.59.1",
     "linkedom": "^0.18.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
