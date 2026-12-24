@@ -144,9 +144,12 @@ test('CLI logs captured tool diagnostics with workflow commands disabled', () =>
     assert.equal(run.status, 0);
     const stop = run.stdout.match(/::stop-commands::([0-9a-f-]+)\n/);
     assert.ok(stop);
-    const resume = run.stdout.indexOf('\n::' + stop[1] + '::', stop.index);
-    assert.ok(resume > stop.index);
-    assert.match(run.stdout.slice(stop.index, resume), /::error::untrusted diagnostic/);
+    const diagStart = stop.index + stop[0].length;
+    const resume = run.stdout.indexOf('\n::' + stop[1] + '::', diagStart);
+    assert.ok(resume > diagStart);
+    assert.match(run.stdout.slice(diagStart, resume), /::error::untrusted diagnostic/);
+    assert.doesNotMatch(run.stdout.slice(0, stop.index), /::error::untrusted diagnostic/);
+    assert.doesNotMatch(run.stdout.slice(resume), /::error::untrusted diagnostic/);
     const missing = spawnSync(process.execPath, [script, input, '0', currentHead, currentHead, join(dir, 'missing-output.json'), join(dir, 'missing-stderr')], { encoding: 'utf8', env });
     assert.equal(missing.status, 2);
     assert.equal(existsSync(join(dir, 'missing-output.json')), false);
