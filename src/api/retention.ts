@@ -1,9 +1,29 @@
 import type { Env } from "../env";
+import { MAXIMUM_RETENTION_DAYS } from "../persistence/retention-policy";
 import { recordArtifactReconciliationMetric } from "./artifact-reconciliation";
 
 const RUN_EXPIRY_BATCH_SIZE = 30;
 const ARTIFACT_DELETION_BATCH_SIZE = 100;
 const ARTIFACT_DELETION_BATCHES_PER_SWEEP = 10;
+const FLEET_AUDIT_EXPIRY_BATCH_SIZE = 100;
+const FLEET_AUDIT_RETENTION_MS = MAXIMUM_RETENTION_DAYS * 24 * 60 * 60 * 1_000;
+
+/** Prune only expired audit rows, with a bounded D1 batch and no public deletion route. */
+export async function purgeExpiredFleetAudit(env: Env, at = new Date()): Promise<number> {
+  const now = at.getTime();
+  if (!Number.isFinite(now)) throw new TypeError("audit retention time must be valid");
+  const cutoff = now - FLEET_AUDIT_RETENTION_MS;
+  const result = await env.DB.prepare(`
+    DELETE FROM fleet_audit
+    WHERE audit_id IN (
+      SELECT audit_id FROM fleet_audit
+      WHERE occurred_at <= ?
+      ORDER BY occurred_at ASC, audit_id ASC
+      LIMIT ?
+    )
+  `).bind(cutoff, FLEET_AUDIT_EXPIRY_BATCH_SIZE).run();
+  return Number(result.meta?.changes ?? 0);
+}
 
 /** Delete canonical runs only after their creation-anchored 90-day deadline. */
 export async function purgeOldRuns(env: Env, at = new Date()): Promise<number> {
@@ -37,9 +57,11 @@ export async function purgeOldRuns(env: Env, at = new Date()): Promise<number> {
   }
 
   const deletion = await purgeQueuedArtifactObjects(env, cutoff);
+  const expiredFleetAudit = await purgeExpiredFleetAudit(env, at);
   console.info({
     event: "soyuz.retention.sweep",
     expiredRuns: deleted,
+    expiredFleetAudit,
     newlyQueuedObjects: queued,
     deletedObjects: deletion.deleted,
     failedBatches: deletion.failedBatches,
