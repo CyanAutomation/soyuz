@@ -7,6 +7,7 @@ import { reconcileAdmissions, reconcileStalledRuns } from "./queue/reconcile";
 import { reconcilePublications } from "./publication/lifecycle";
 import { handleRequest } from "./request-routing";
 import { purgeOAuthData, scheduleWorkerMaintenance } from "./scheduled";
+import { consumeRunQueue, type QueueBatch } from "./queue/consumer";
 
 export { handleRequest };
 
@@ -25,5 +26,8 @@ export default {
       getOAuthProvider: getSoyuzOAuthProvider,
       purgeOAuthData,
     });
+  },
+  queue(batch: QueueBatch<unknown>, env: Env): Promise<void> {
+    return consumeRunQueue(batch, env);
   },
 };

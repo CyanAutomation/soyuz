@@ -939,6 +939,57 @@
         }
       }
     },
+    "/v1/worker/assignments/claim": {
+      "post": {
+        "operationId": "claimFleetAssignment",
+        "tags": [
+          "Worker callbacks"
+        ],
+        "summary": "Claim one managed fleet assignment",
+        "description": "Requires a fleet-v1 Ed25519 request signature. Soyuz verifies and atomically reserves the replay nonce, then rechecks node generation, enabled state, capability, per-node slot, global concurrency, canonical run state, and durable Queue receipt before returning one scoped assignment. Retry an uncertain response with the same requestId and a fresh nonce. A 204 response means no assignment is currently available.",
+        "security": [
+          {
+            "FleetNodeSignature": []
+          }
+        ],
+        "parameters": [
+          { "$ref": "#/components/parameters/FleetNodeId" },
+          { "$ref": "#/components/parameters/FleetGeneration" },
+          { "$ref": "#/components/parameters/FleetTime" },
+          { "$ref": "#/components/parameters/FleetNonce" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FleetAssignmentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One durable, fenced assignment. Replaying the same requestId recovers this assignment while its claim remains current.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetAssignmentResponse"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No assignment is currently available. Honor Retry-After."
+          },
+          "401": { "$ref": "#/components/responses/CommonError" },
+          "403": { "$ref": "#/components/responses/CommonError" },
+          "409": { "$ref": "#/components/responses/CommonError" },
+          "503": { "$ref": "#/components/responses/CommonError" },
+          "default": { "$ref": "#/components/responses/CommonError" }
+        }
+      }
+    },
     "/v1/worker/runs/{runId}": {
       "parameters": [
         {
@@ -1612,6 +1663,12 @@
         "scheme": "bearer",
         "bearerFormat": "API token",
         "description": "Worker API token sent as Authorization: Bearer <WORKER_API_TOKEN>. Keep it distinct from client credentials."
+      },
+      "FleetNodeSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Fleet-Signature",
+        "description": "Lowercase raw Ed25519 signature hex. The fleet-v1 signature also covers the exact HTTPS URL, method, body digest, and ordered identity, generation, timestamp, nonce, and callback headers. Do not send bearer or proxy credentials."
       }
     },
     "parameters": {
@@ -1643,6 +1700,33 @@
           "type": "string",
           "format": "uuid"
         }
+      }
+      ,
+      "FleetNodeId": {
+        "name": "X-Soyuz-Worker-Id",
+        "in": "header",
+        "required": true,
+        "schema": { "type": "string", "pattern": "^[a-zA-Z0-9_-]{1,64}$" }
+      },
+      "FleetGeneration": {
+        "name": "X-Fleet-Generation",
+        "in": "header",
+        "required": true,
+        "schema": { "type": "integer", "minimum": 1 }
+      },
+      "FleetTime": {
+        "name": "X-Fleet-Time",
+        "in": "header",
+        "required": true,
+        "description": "Unix time in milliseconds, within five minutes of Soyuz time.",
+        "schema": { "type": "string", "pattern": "^[0-9]{13}$" }
+      },
+      "FleetNonce": {
+        "name": "X-Fleet-Nonce",
+        "in": "header",
+        "required": true,
+        "description": "Random 128-bit nonce encoded as lowercase hex. Replays are rejected after durable reservation.",
+        "schema": { "type": "string", "pattern": "^[a-f0-9]{32}$" }
       }
     },
     "responses": {
@@ -3810,6 +3894,55 @@
             "minimum": 30,
             "maximum": 300,
             "default": 120
+          }
+        }
+      },
+      "FleetAssignmentRequest": {
+        "type": "object",
+        "required": ["requestId", "available"],
+        "additionalProperties": false,
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid", "description": "Stable logical request identity. Reuse it after uncertain responses and use a fresh fleet nonce for every HTTP attempt." },
+          "available": { "type": "integer", "const": 1 }
+        }
+      },
+      "FleetAssignmentResponse": {
+        "type": "object",
+        "required": ["data", "requestId"],
+        "properties": {
+          "requestId": { "type": "string", "format": "uuid" },
+          "data": {
+            "type": "object",
+            "required": ["requestId", "assignment"],
+            "properties": {
+              "requestId": { "type": "string", "format": "uuid" },
+              "assignment": { "$ref": "#/components/schemas/FleetAssignment" }
+            }
+          }
+        }
+      },
+      "FleetAssignment": {
+        "type": "object",
+        "required": ["runId", "contractVersion", "createdAt", "correlationId", "requestId", "requestHash", "claimCallbackId", "claimExpiresAt", "request", "scope"],
+        "properties": {
+          "runId": { "type": "string", "format": "uuid" },
+          "contractVersion": { "type": "string", "const": "1" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "correlationId": { "type": "string", "format": "uuid" },
+          "requestId": { "type": "string", "format": "uuid" },
+          "requestHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "claimCallbackId": { "type": "string", "format": "uuid", "description": "Per-attempt claim fencing token. Echo it on start, cancellation, publication, and artifact callbacks." },
+          "claimExpiresAt": { "type": "string", "format": "date-time" },
+          "request": { "$ref": "#/components/schemas/RunRequest" },
+          "scope": {
+            "type": "object",
+            "required": ["repoUrl", "ref", "taskMode", "publishMode"],
+            "properties": {
+              "repoUrl": { "type": "string", "format": "uri", "pattern": "^https://" },
+              "ref": { "type": "string" },
+              "taskMode": { "type": "string", "enum": ["patch", "inspect"] },
+              "publishMode": { "type": "string", "enum": ["auto", "none", "branch", "pr"] }
+            }
           }
         }
       },

@@ -1,0 +1,399 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import fleetVectors from "../fixtures/fleet-v1.json" with { type: "json" };
+import * as support from "./support/api-test-helpers";
+import soyuzWorker from "../src/index";
+import type { Env } from "../src/env";
+import { RunRequestSchema } from "../src/contracts/run-request";
+
+const {
+  clearDatabase,
+  handleRequest,
+  submit,
+  testEnv,
+  validRequest,
+} = support;
+
+type TestMessage = {
+  body: unknown;
+  id: string;
+  attempts: number;
+  ack: ReturnType<typeof vi.fn>;
+  retry: ReturnType<typeof vi.fn>;
+};
+
+type WorkerWithQueue = typeof soyuzWorker & {
+  queue?: (batch: { queue: string; messages: TestMessage[] }, env: Env, context: ExecutionContext) => Promise<void>;
+};
+
+const queueWorker = soyuzWorker as WorkerWithQueue;
+const vector = fleetVectors[2] as { publicKey: string };
+const privateSeed = new Uint8Array(32).fill(7);
+const pkcs8Prefix = Uint8Array.from([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]);
+let signingKey: CryptoKey;
+
+beforeEach(async () => {
+  await clearDatabase();
+  signingKey ??= await crypto.subtle.importKey(
+    "pkcs8",
+    Uint8Array.from([...pkcs8Prefix, ...privateSeed]),
+    { name: "Ed25519" },
+    false,
+    ["sign"],
+  );
+  const { bindings } = testEnv();
+  await bindings.DB.prepare(`CREATE TABLE IF NOT EXISTS fleet_nodes (
+    node_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, public_key TEXT NOT NULL,
+    state TEXT NOT NULL, capacity INTEGER NOT NULL, capabilities TEXT NOT NULL
+  )`).run();
+  await bindings.DB.prepare(`CREATE TABLE IF NOT EXISTS fleet_nonces (
+    node_id TEXT NOT NULL, generation INTEGER NOT NULL, nonce TEXT NOT NULL,
+    expires_at INTEGER NOT NULL, PRIMARY KEY (node_id, generation, nonce)
+  )`).run();
+  await bindings.DB.prepare("DELETE FROM fleet_nonces").run();
+  await bindings.DB.prepare("DELETE FROM fleet_nodes").run();
+});
+
+function message(body: unknown, id = crypto.randomUUID()): TestMessage {
+  return { body, id, attempts: 1, ack: vi.fn(), retry: vi.fn() };
+}
+
+async function deliver(env: Env, messages: TestMessage[], queueName = "soyuz-runs") {
+  expect(queueWorker.queue).toBeTypeOf("function");
+  await queueWorker.queue!({ queue: queueName, messages }, env, { waitUntil() {} } as unknown as ExecutionContext);
+}
+
+async function addNode(env: Env, nodeId: string, capabilities = ["task:patch", "task:inspect"], state = "enabled") {
+  await env.DB.prepare(`INSERT INTO fleet_nodes (node_id, generation, public_key, state, capacity, capabilities)
+    VALUES (?, 1, ?, ?, 4, ?)`)
+    .bind(nodeId, vector.publicKey, state, JSON.stringify(capabilities)).run();
+}
+
+async function signedClaim(nodeId: string, requestId = crypto.randomUUID(), nonce = crypto.randomUUID().replaceAll("-", "")) {
+  const url = "https://soyuz.test/v1/worker/assignments/claim";
+  const body = JSON.stringify({ requestId, available: 1 });
+  const now = Date.now().toString();
+  const fields = [
+    nodeId,
+    "1",
+    now,
+    nonce,
+    "",
+    "application/json",
+    "",
+    "",
+    requestId,
+  ];
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
+  const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const payload = ["soyuz-fleet-v1", "POST", url, ...fields, hash].join("\n");
+  const signature = await crypto.subtle.sign("Ed25519", signingKey, new TextEncoder().encode(payload));
+  const signatureHex = Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return new Request(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-soyuz-worker-id": nodeId,
+      "x-fleet-generation": "1",
+      "x-fleet-time": now,
+      "x-fleet-nonce": nonce,
+      "x-soyuz-claim-callback-id": "",
+      "x-artifact-name": "",
+      "x-artifact-kind": "",
+      "idempotency-key": requestId,
+      "x-fleet-signature": signatureHex,
+    },
+    body,
+  });
+}
+
+async function receiveSubmittedRun(bindings: Env, sent: unknown[], overrides: Record<string, unknown> = {}) {
+  const created = await submit(bindings, overrides, crypto.randomUUID());
+  const delivery = message(sent.at(-1));
+  await deliver(bindings, [delivery]);
+  return { runId: created.body.data.id as string, delivery };
+}
+
+describe("native Queue intake", () => {
+  it("exports a native consumer and acknowledges only after a durable canonical receipt", async () => {
+    const { bindings, sent } = testEnv();
+    const { runId, delivery } = await receiveSubmittedRun(bindings, sent);
+    const receipt = await bindings.DB.prepare("SELECT run_id, request_hash, queue_name FROM run_intake_receipts WHERE run_id = ?")
+      .bind(runId).first<{ run_id: string; request_hash: string; queue_name: string }>();
+
+    expect(queueWorker.queue).toBeTypeOf("function");
+    expect(delivery.ack).toHaveBeenCalledOnce();
+    expect(delivery.retry).not.toHaveBeenCalled();
+    expect(receipt).toMatchObject({ run_id: runId, queue_name: "soyuz-runs" });
+
+    const duplicate = message(sent[0]);
+    await deliver(bindings, [duplicate]);
+    expect(duplicate.ack).toHaveBeenCalledOnce();
+    expect(await bindings.DB.prepare("SELECT COUNT(*) AS count FROM run_intake_receipts WHERE run_id = ?")
+      .bind(runId).first<{ count: number }>()).toMatchObject({ count: 1 });
+  });
+});
+
+describe("native Queue admission race", () => {
+  it("durably records send-before-queued delivery without exposing an admitting run", async () => {
+    const { bindings } = testEnv();
+    await addNode(bindings, "fleet-node-a");
+    const request = RunRequestSchema.parse(validRequest());
+    const runId = "00000000-0000-4000-8000-000000000101";
+    const now = new Date().toISOString();
+    await support.insertRun(bindings.DB, {
+      id: runId,
+      request,
+      requestHash: "a".repeat(64),
+      idempotencyKey: null,
+      correlationId: "00000000-0000-4000-8000-000000000102",
+      requestId: "00000000-0000-4000-8000-000000000103",
+      createdAt: now,
+    });
+    const envelope = {
+      contractVersion: "1",
+      runId,
+      createdAt: now,
+      correlationId: "00000000-0000-4000-8000-000000000102",
+      requestId: "00000000-0000-4000-8000-000000000103",
+      request,
+    };
+    const delivery = message(envelope);
+    await deliver(bindings, [delivery]);
+
+    const row = await support.getRun(bindings.DB, runId);
+    expect(delivery.ack).toHaveBeenCalledOnce();
+    expect(row?.status).toBe("admitting");
+    expect(await bindings.DB.prepare("SELECT 1 AS present FROM run_intake_receipts WHERE run_id = ?")
+      .bind(runId).first()).not.toBeNull();
+
+    const env = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env;
+    const held = await handleRequest(await signedClaim("fleet-node-a"), env);
+    expect(held.status).toBe(204);
+    const queuedAt = new Date().toISOString();
+    await support.transitionRun(bindings.DB, runId, "queued", { queued_at: queuedAt }, {
+      eventId: "system:admission:queued",
+      type: "run.queued",
+      occurredAt: queuedAt,
+      recordedAt: queuedAt,
+      payload: { queue: "soyuz-runs" },
+    });
+    const available = await handleRequest(await signedClaim("fleet-node-a"), env);
+    const availableBody = await available.json() as any;
+    expect(available.status).toBe(200);
+    expect(availableBody.data.assignment.runId).toBe(runId);
+  });
+});
+
+describe("native Queue failure handling", () => {
+  it("retries poison and unknown deliveries, and retries only the failed item in a mixed batch", async () => {
+    const { bindings, sent } = testEnv();
+    await submit(bindings);
+    const valid = message(sent[0]);
+    const poison = message({ contractVersion: "v2", runId: "not-a-uuid" });
+    await deliver(bindings, [valid, poison]);
+
+    expect(valid.ack).toHaveBeenCalledOnce();
+    expect(valid.retry).not.toHaveBeenCalled();
+    expect(poison.ack).not.toHaveBeenCalled();
+    expect(poison.retry).toHaveBeenCalledOnce();
+
+    const unknown = message({ ...sent[0] as object, runId: "00000000-0000-4000-8000-000000000104" });
+    await deliver(bindings, [unknown]);
+    expect(unknown.ack).not.toHaveBeenCalled();
+    expect(unknown.retry).toHaveBeenCalledOnce();
+
+    const mismatched = message({
+      ...sent[0] as object,
+      request: { ...(sent[0] as any).request, taskPrompt: "altered after canonical admission" },
+    });
+    await deliver(bindings, [mismatched]);
+    expect(mismatched.ack).not.toHaveBeenCalled();
+    expect(mismatched.retry).toHaveBeenCalledOnce();
+  });
+
+  it("does not acknowledge when D1 cannot durably persist an intake receipt", async () => {
+    const { bindings, sent } = testEnv();
+    await submit(bindings);
+    const delivery = message(sent[0]);
+    const unavailable = { ...bindings, DB: { prepare() { throw new Error("D1 unavailable"); } } } as unknown as Env;
+    await deliver(unavailable, [delivery]);
+    expect(delivery.ack).not.toHaveBeenCalled();
+    expect(delivery.retry).toHaveBeenCalledOnce();
+  });
+
+  it("does not consume messages from a different queue identity", async () => {
+    const { bindings, sent } = testEnv();
+    await submit(bindings);
+    const delivery = message(sent[0]);
+    await deliver(bindings, [delivery], "soyuz-runs-production-mismatch");
+    expect(delivery.ack).not.toHaveBeenCalled();
+    expect(delivery.retry).toHaveBeenCalledOnce();
+  });
+});
+
+describe("signed fleet assignment", () => {
+  it("returns the oldest durably available run with a claim fence and exact request scope", async () => {
+    const { bindings, sent } = testEnv();
+    await addNode(bindings, "fleet-node-a");
+    const { runId } = await receiveSubmittedRun(bindings, sent);
+    const env = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true", FLEET_GLOBAL_CONCURRENCY_CAP: "2" } as Env;
+
+    const response = await handleRequest(await signedClaim("fleet-node-a"), env);
+    const body = await response.json() as any;
+
+    expect(response.status).toBe(200);
+    expect(body.data.assignment).toMatchObject({
+      runId,
+      requestHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      request: { repoUrl: "https://github.com/example/project", ref: "main", taskMode: "patch" },
+      scope: { repoUrl: "https://github.com/example/project", ref: "main", taskMode: "patch", publishMode: "pr" },
+    });
+    expect(body.data.assignment.claimCallbackId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(body.data.assignment.claimExpiresAt).toBeTruthy();
+  });
+
+  it("recovers a lost claim response for the same logical request ID with a fresh transport nonce", async () => {
+    const { bindings, sent } = testEnv();
+    await addNode(bindings, "fleet-node-a");
+    await receiveSubmittedRun(bindings, sent);
+    const env = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env;
+    const requestId = "00000000-0000-4000-8000-000000000110";
+    const first = await handleRequest(await signedClaim("fleet-node-a", requestId), env);
+    const firstBody = await first.json() as any;
+    const replay = await handleRequest(await signedClaim("fleet-node-a", requestId), env);
+    const replayBody = await replay.json() as any;
+
+    expect(first.status).toBe(200);
+    expect(replay.status).toBe(200);
+    expect(replayBody.data.assignment).toEqual(firstBody.data.assignment);
+  });
+});
+
+describe("fleet assignment concurrency", () => {
+  it("atomically limits one active run per node and one run per global slot under races", async () => {
+    const { bindings, sent } = testEnv();
+    await addNode(bindings, "fleet-node-a");
+    await addNode(bindings, "fleet-node-b");
+    await receiveSubmittedRun(bindings, sent, { ref: "fleet/one" });
+    await receiveSubmittedRun(bindings, sent, { ref: "fleet/two" });
+    await receiveSubmittedRun(bindings, sent, { ref: "fleet/three" });
+    const env = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true", FLEET_GLOBAL_CONCURRENCY_CAP: "2" } as Env;
+
+    const sameNode = await Promise.all([
+      handleRequest(await signedClaim("fleet-node-a"), env),
+      handleRequest(await signedClaim("fleet-node-a"), env),
+    ]);
+    const firstStatuses = sameNode.map((response) => response.status).sort();
+    const nodeB = await handleRequest(await signedClaim("fleet-node-b"), env);
+    const capped = await handleRequest(await signedClaim("fleet-node-b"), env);
+    const active = await bindings.DB.prepare("SELECT COUNT(*) AS count FROM runs WHERE status IN ('claimed','running','cancel_requested')")
+      .first<{ count: number }>();
+
+    expect(firstStatuses).toEqual([200, 204]);
+    expect(nodeB.status).toBe(200);
+    expect(capped.status).toBe(204);
+    expect(active?.count).toBe(2);
+  });
+
+  it("serializes active assignments for the same repository and ref across nodes", async () => {
+    const { bindings, sent } = testEnv();
+    await addNode(bindings, "fleet-node-a");
+    await addNode(bindings, "fleet-node-b");
+    await receiveSubmittedRun(bindings, sent, { ref: "same/ref" });
+    await receiveSubmittedRun(bindings, sent, { ref: "same/ref" });
+    const env = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env;
+    const first = await handleRequest(await signedClaim("fleet-node-a"), env);
+    const competing = await handleRequest(await signedClaim("fleet-node-b"), env);
+
+    expect(first.status).toBe(200);
+    expect(competing.status).toBe(204);
+  });
+});
+
+describe("fleet assignment eligibility", () => {
+  it("denies paused nodes and tasks outside their approved capabilities", async () => {
+    const { bindings, sent } = testEnv();
+    await addNode(bindings, "fleet-node-paused", ["task:patch"], "paused");
+    await addNode(bindings, "fleet-node-inspect-only", ["task:inspect"]);
+    await receiveSubmittedRun(bindings, sent);
+    const env = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env;
+
+    const paused = await handleRequest(await signedClaim("fleet-node-paused"), env);
+    const incompatible = await handleRequest(await signedClaim("fleet-node-inspect-only"), env);
+
+    expect(paused.status).toBe(403);
+    expect(incompatible.status).toBe(204);
+  });
+
+  it("keeps the endpoint disabled by default and rejects bearer plus signed auth", async () => {
+    const { bindings, sent } = testEnv();
+    await addNode(bindings, "fleet-node-a");
+    await receiveSubmittedRun(bindings, sent);
+    const disabled = await handleRequest(await signedClaim("fleet-node-a"), bindings);
+    const mixed = await signedClaim("fleet-node-a");
+    mixed.headers.set("authorization", "Bearer worker-test-token-value-long-enough");
+    const mixedResponse = await handleRequest(mixed, { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env);
+
+    expect(disabled.status).toBe(503);
+    expect(mixedResponse.status).toBe(401);
+  });
+
+  it("disables shared-key claim callbacks when the managed assignment path is enabled", async () => {
+    const { bindings } = testEnv();
+    const created = await submit(bindings, {}, crypto.randomUUID());
+    const runId = created.body.data.id as string;
+    const response = await handleRequest(new Request(`https://soyuz.test/v1/worker/runs/${runId}/claim`, {
+      method: "POST",
+      headers: { authorization: "Bearer worker-test-token-value-long-enough", "content-type": "application/json" },
+      body: JSON.stringify({ contractVersion: "1", callbackId: crypto.randomUUID(), workerId: "legacy-node" }),
+    }), { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env);
+
+    expect(response.status).toBe(410);
+    expect((await support.getRun(bindings.DB, runId))?.status).toBe("queued");
+  });
+});
+
+describe("fleet assignment retention recovery", () => {
+  it("does not re-enqueue a received native message after retention age", async () => {
+    const { bindings, sent } = testEnv();
+    const { runId } = await receiveSubmittedRun(bindings, sent);
+    const before = await bindings.DB.prepare("SELECT COUNT(*) AS count FROM run_intake_receipts WHERE run_id = ?")
+      .bind(runId).first<{ count: number }>();
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60_000).toISOString();
+    await bindings.DB.prepare("UPDATE runs SET updated_at = ? WHERE id = ?").bind(old, runId).run();
+
+    await support.reconcileAdmissions({
+      ...bindings,
+      FLEET_ASSIGNMENTS_ENABLED: "true",
+      FLEET_QUEUE_RETENTION_SECONDS: "86400",
+    } as Env, new Date());
+
+    expect(before?.count).toBe(1);
+    expect(sent).toHaveLength(1);
+    expect((await support.getRun(bindings.DB, runId))?.status).toBe("queued");
+  });
+
+  it("records a single native retention recovery attempt before re-enqueue and does not blindly repeat it", async () => {
+    const { bindings, sent } = testEnv();
+    const created = await submit(bindings, {}, crypto.randomUUID());
+    const runId = created.body.data.id as string;
+    sent.length = 0;
+    const old = new Date(Date.now() - 2 * 60_000).toISOString();
+    await bindings.DB.prepare("UPDATE runs SET updated_at = ? WHERE id = ?").bind(old, runId).run();
+    const nativeEnv = {
+      ...bindings,
+      FLEET_ASSIGNMENTS_ENABLED: "true",
+      FLEET_QUEUE_RETENTION_SECONDS: "60",
+    } as Env;
+
+    await support.reconcileAdmissions(nativeEnv, new Date());
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ runId });
+    await bindings.DB.prepare("UPDATE runs SET updated_at = ? WHERE id = ?").bind(old, runId).run();
+    await support.reconcileAdmissions(nativeEnv, new Date(Date.now() + 2 * 60_000));
+    expect(sent).toHaveLength(1);
+    expect(await bindings.DB.prepare(`SELECT COUNT(*) AS count FROM run_events
+      WHERE run_id = ? AND event_id = 'system:queue-recovery:native-v1'`).bind(runId).first<{ count: number }>())
+      .toMatchObject({ count: 1 });
+  });
+});

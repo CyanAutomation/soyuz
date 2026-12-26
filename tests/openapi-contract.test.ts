@@ -14,6 +14,7 @@ const expectedOperations: Record<string, string[]> = {
   "/v1/runs/{runId}/publication": ["get"],
   "/v1/run-outcomes": ["get"],
   "/v1/storage-usage": ["get"],
+  "/v1/worker/assignments/claim": ["post"],
   "/v1/agent/runs": ["get", "post"],
   "/v1/agent/runs/{runId}": ["get"],
   "/v1/agent/runs/{runId}/events": ["get"],

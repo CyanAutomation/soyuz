@@ -9,6 +9,7 @@ import { handleWorkerArtifacts } from "./api/worker-artifacts";
 import { handleWorkerPublication, handleClientPublicationStatus } from "./api/publications";
 import { errorResponse, rateLimitedResponse } from "./api/http";
 import { handleWorkerCallbacks } from "./api/workers";
+import { handleFleetAssignmentRequest } from "./api/fleet-assignments";
 import { handleKirisameOperatorPreflight } from "./api/operator-preflight";
 import { handleOperatorSyntheticSmoke } from "./api/operator-synthetic-smoke";
 import type { Env } from "./env";
@@ -89,6 +90,12 @@ export async function handleOAuthRequest(
 }
 
 export async function handleWorkerRequest(request: Request, env: Env, url: URL, requestId: string): Promise<Response> {
+  const fleetAssignment = await handleFleetAssignmentRequest(request, env, url, requestId);
+  if (fleetAssignment) return fleetAssignment;
+  if (env.FLEET_ASSIGNMENTS_ENABLED === "true" && request.method === "POST"
+    && /^\/v1\/worker\/runs\/[0-9a-f-]+\/claim$/i.test(url.pathname)) {
+    return errorResponse(requestId, 410, "LEGACY_CLAIM_DISABLED", "Legacy shared-key claims are disabled while managed fleet assignment is enabled");
+  }
   if (!isBearerTokenConfigured(env.WORKER_API_TOKEN)) {
     return errorResponse(requestId, 503, "AUTHENTICATION_UNAVAILABLE", "Worker API-key authentication is not configured. Contact the service administrator.");
   }
