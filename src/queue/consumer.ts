@@ -33,11 +33,13 @@ type IntakeResult = { accepted: true } | { accepted: false; reason: string };
 
 export async function consumeRunQueue(batch: QueueBatch<unknown>, env: Env): Promise<void> {
   const expectedQueue = env.RUN_QUEUE_NAME?.trim() || "soyuz-runs";
-  for (const message of batch.messages) {
-    if (batch.queue !== expectedQueue) {
+  if (batch.queue !== expectedQueue) {
+    for (const message of batch.messages) {
       retry(message, "QUEUE_IDENTITY_MISMATCH");
-      continue;
     }
+    return;
+  }
+  for (const message of batch.messages) {
     try {
       const result = await persistReceipt(env, batch.queue, message.body);
       if (!result.accepted) {

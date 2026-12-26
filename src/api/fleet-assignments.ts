@@ -120,10 +120,10 @@ async function claimAssignmentForNode(
 ): Promise<Response> {
   const existing = await readPriorAssignment(env.DB, principal, logicalRequestId, requestId);
   if (existing instanceof Response) return existing;
-  if (existing) return replayAssignment(env.DB, principal, existing, logicalRequestId, requestId);
   if (principal.state !== "enabled" || principal.capacity < 1) {
     return errorResponse(requestId, 403, "FLEET_NODE_NOT_ELIGIBLE", "This node is not enabled for new assignments");
   }
+  if (existing) return replayAssignment(env.DB, principal, existing, logicalRequestId, requestId);
   const globalCap = parseGlobalCap(env.FLEET_GLOBAL_CONCURRENCY_CAP);
   if (globalCap === null) {
     return errorResponse(requestId, 503, "FLEET_CAPACITY_UNAVAILABLE", "Fleet concurrency configuration is invalid");

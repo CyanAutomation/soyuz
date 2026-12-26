@@ -224,10 +224,12 @@ describe("native Queue failure handling", () => {
   it("does not consume messages from a different queue identity", async () => {
     const { bindings, sent } = testEnv();
     await submit(bindings);
-    const delivery = message(sent[0]);
-    await deliver(bindings, [delivery], "soyuz-runs-production-mismatch");
-    expect(delivery.ack).not.toHaveBeenCalled();
-    expect(delivery.retry).toHaveBeenCalledOnce();
+    const deliveries = [message(sent[0]), message(sent[0])];
+    await deliver(bindings, deliveries, "soyuz-runs-production-mismatch");
+    for (const delivery of deliveries) {
+      expect(delivery.ack).not.toHaveBeenCalled();
+      expect(delivery.retry).toHaveBeenCalledOnce();
+    }
   });
 });
 
@@ -266,6 +268,23 @@ describe("signed fleet assignment", () => {
     expect(first.status).toBe(200);
     expect(replay.status).toBe(200);
     expect(replayBody.data.assignment).toEqual(firstBody.data.assignment);
+  });
+
+  it("denies an idempotent replay after the node is paused", async () => {
+    const { bindings, sent } = testEnv();
+    const nodeId = "fleet-node-a";
+    const requestId = "00000000-0000-4000-8000-000000000111";
+    await addNode(bindings, nodeId);
+    await receiveSubmittedRun(bindings, sent);
+    const env = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env;
+    const first = await handleRequest(await signedClaim(nodeId, requestId), env);
+    expect(first.status).toBe(200);
+
+    await bindings.DB.prepare("UPDATE fleet_nodes SET state = 'paused' WHERE node_id = ?").bind(nodeId).run();
+    const replay = await handleRequest(await signedClaim(nodeId, requestId), env);
+
+    expect(replay.status).toBe(403);
+    expect((await replay.json() as any).error.code).toBe("FLEET_NODE_NOT_ELIGIBLE");
   });
 });
 
