@@ -1,6 +1,14 @@
 export type FleetNodeLifecycleState = "pending" | "paused" | "enabled" | "draining" | "revoked" | "rejected";
+export type FleetHeartbeatState = Extract<FleetNodeLifecycleState, "paused" | "enabled" | "draining">;
 export type FleetNodePresence = "online" | "idle" | "busy" | "stale" | "unknown";
 export type FleetNodeCapability = "task:patch" | "task:inspect";
+
+export interface FleetHeartbeatResult {
+  accepted: true;
+  recorded: boolean;
+  state: FleetHeartbeatState;
+  lastHeartbeatAt: string | null;
+}
 
 export interface NodePrincipal {
   readonly nodeId: string;

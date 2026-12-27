@@ -88,4 +88,10 @@ describe("OpenAPI contract", () => {
     expect(paths["/dashboard/api/fleet/nodes/{nodeId}/actions"]?.post?.security)
       .toEqual([{ DashboardOAuth: ["soyuz:read", "soyuz:fleet:manage"] }]);
   });
+
+  it("documents heartbeat state as the current registry state consumed by the Rusty client", () => {
+    const result = openApiDocument.components?.schemas?.FleetHeartbeatResult;
+    expect(result?.required).toEqual(["accepted", "recorded", "state", "lastHeartbeatAt"]);
+    expect(result?.properties?.state?.enum).toEqual(["paused", "enabled", "draining"]);
+  });
 });

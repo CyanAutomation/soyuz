@@ -4207,10 +4207,11 @@
       },
       "FleetHeartbeatResult": {
         "type": "object",
-        "required": ["accepted", "recorded", "lastHeartbeatAt"],
+        "required": ["accepted", "recorded", "state", "lastHeartbeatAt"],
         "properties": {
           "accepted": { "type": "boolean" },
           "recorded": { "type": "boolean" },
+          "state": { "type": "string", "enum": ["paused", "enabled", "draining"], "description": "Current state returned by the heartbeat update or generation-guarded throttled read." },
           "lastHeartbeatAt": { "type": ["string", "null"], "format": "date-time" }
         }
       },

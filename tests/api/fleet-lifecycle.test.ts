@@ -1,10 +1,17 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as support from "../support/api-test-helpers";
 import type { Env } from "../support/api-test-helpers";
 import { purgeExpiredFleetCredentials } from "../../src/api/retention";
+import fleetVectors from "../../fixtures/fleet-v1.json";
 
 const { clearDatabase, handleRequest, handleDashboardApiRequest, testEnv, submit, claimRun, validRequest } = support;
 const origin = "https://soyuz.test";
+const fleetHeartbeatVector = (() => {
+  const vector = fleetVectors.find((candidate) => new URL(candidate.url).pathname === "/v1/worker/fleet/heartbeat");
+  if (!vector) throw new Error("The shared fleet-v1 heartbeat vector is missing");
+  return vector;
+})();
+const fleetVectorTime = 1_800_000_000_000;
 const actorContext = {
   auth: { token: "operator-test-token", audience: `${origin}/`, scope: ["soyuz:read", "soyuz:fleet:manage"] },
   props: { githubUserId: "123", githubLogin: "allowed-test-user" },
@@ -67,6 +74,75 @@ async function signedNodeRequest(
 async function signedEnroll(env: Env, key: SigningKey, nodeId: string, nonce?: string) {
   const request = await signedNodeRequest(key, nodeId, 1, "/v1/worker/fleet/enroll", { publicKey: key.publicHex }, nonce);
   return handleRequest(request, env);
+}
+
+function fleetHeartbeatVectorRequest(): Request {
+  return new Request(fleetHeartbeatVector.url, {
+    method: fleetHeartbeatVector.method,
+    headers: { ...fleetHeartbeatVector.headers, "x-fleet-signature": fleetHeartbeatVector.signature },
+    body: fleetHeartbeatVector.body,
+  });
+}
+
+async function seedFleetNode(
+  env: Env,
+  nodeId: string,
+  publicKey: string,
+  state: "paused" | "enabled" | "draining",
+  lastHeartbeatAt: number | null = null,
+): Promise<void> {
+  const now = Date.now();
+  await env.DB.prepare(`INSERT INTO fleet_nodes(
+    node_id,generation,public_key,state,capabilities,capacity,created_at,updated_at,
+    last_heartbeat_at,reported_active,software_version,architecture
+  ) VALUES (?,1,?,?,'[]',1,?,?,?,0,NULL,NULL)`)
+    .bind(nodeId, publicKey, state, now, now, lastHeartbeatAt).run();
+}
+
+function databaseWithFirstQueryMutation(
+  database: Env["DB"],
+  queryFragment: string,
+  before: () => Promise<void>,
+): Env["DB"] {
+  const wrapped = {
+    prepare(sql: string) {
+      const statement = database.prepare(sql);
+      if (!sql.includes(queryFragment)) return statement;
+      return {
+        bind(...values: unknown[]) {
+          const bound = statement.bind(...values);
+          let mutated = false;
+          return {
+            async first<T>() {
+              if (!mutated) {
+                mutated = true;
+                await before();
+              }
+              return bound.first<T>();
+            },
+          };
+        },
+      } as unknown as ReturnType<Env["DB"]["prepare"]>;
+    },
+    batch(statements: Parameters<Env["DB"]["batch"]>[0]) {
+      return database.batch(statements);
+    },
+  };
+  return wrapped as unknown as Env["DB"];
+}
+
+function databaseWithBeforeBatch(database: Env["DB"], before: () => Promise<void>): Env["DB"] {
+  let mutated = false;
+  return {
+    prepare: database.prepare.bind(database),
+    batch: async (statements: Parameters<Env["DB"]["batch"]>[0]) => {
+      if (!mutated) {
+        mutated = true;
+        await before();
+      }
+      return database.batch(statements);
+    },
+  } as unknown as Env["DB"];
 }
 
 async function dashboardCall(env: Env, path: string, method = "GET", body?: unknown, context = actorContext) {
@@ -181,6 +257,78 @@ describe("fleet node enrollment and operator lifecycle", () => {
     expect(row?.enrollment_expires_at).toBeGreaterThan(Date.now());
     expect(row!.enrollment_expires_at - row!.created_at).toBeLessThanOrEqual(600_000);
   });
+
+  it.each(["paused", "enabled", "draining"] as const)(
+    "returns the authoritative %s state using the shared Rusty heartbeat vector",
+    async (state) => {
+      const { bindings } = testEnv();
+      await seedFleetNode(bindings, fleetHeartbeatVector.headers["x-soyuz-worker-id"], fleetHeartbeatVector.publicKey, state);
+      vi.useFakeTimers();
+      vi.setSystemTime(fleetVectorTime);
+      try {
+        const response = await handleRequest(fleetHeartbeatVectorRequest(), bindings);
+        expect(response.status).toBe(200);
+        expect((await response.json() as any).data).toMatchObject({
+          accepted: true,
+          recorded: true,
+          state,
+          lastHeartbeatAt: new Date(fleetVectorTime).toISOString(),
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("returns state from the generation-guarded throttled read, not the earlier principal snapshot", async () => {
+    const { bindings } = testEnv();
+    await seedFleetNode(bindings, fleetHeartbeatVector.headers["x-soyuz-worker-id"],
+      fleetHeartbeatVector.publicKey, "paused", fleetVectorTime);
+    const db = databaseWithFirstQueryMutation(bindings.DB, "SELECT last_heartbeat_at, state FROM fleet_nodes", async () => {
+      await bindings.DB.prepare("UPDATE fleet_nodes SET state = ? WHERE node_id = ?")
+        .bind("draining", fleetHeartbeatVector.headers["x-soyuz-worker-id"]).run();
+    });
+    vi.useFakeTimers();
+    vi.setSystemTime(fleetVectorTime + 1);
+    try {
+      const response = await handleRequest(fleetHeartbeatVectorRequest(), { ...bindings, DB: db });
+      expect(response.status).toBe(200);
+      expect((await response.json() as any).data).toMatchObject({
+        accepted: true,
+        recorded: false,
+        state: "draining",
+        lastHeartbeatAt: new Date(fleetVectorTime).toISOString(),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["generation", "revoked"] as const)(
+    "rejects a heartbeat when identity changes to %s between verification and persistence",
+    async (change) => {
+      const { bindings } = testEnv();
+      const key = await createSigningKey();
+      const nodeId = `node-heartbeat-${change}`;
+      await seedFleetNode(bindings, nodeId, key.publicHex, "enabled");
+      const db = databaseWithFirstQueryMutation(bindings.DB, "SET last_heartbeat_at =", async () => {
+        const sql = change === "generation"
+          ? "UPDATE fleet_nodes SET generation = 2 WHERE node_id = ?"
+          : "UPDATE fleet_nodes SET state = 'revoked' WHERE node_id = ?";
+        await bindings.DB.prepare(sql).bind(nodeId).run();
+      });
+      const response = await handleRequest(await signedNodeRequest(
+        key, nodeId, 1, "/v1/worker/fleet/heartbeat", { active: 0 },
+      ), { ...bindings, DB: db });
+      expect(response.status).toBe(401);
+      expect((await response.json() as any).error.code).toBe("FLEET_UNAUTHORIZED");
+      const current = await bindings.DB.prepare("SELECT generation, state, last_heartbeat_at FROM fleet_nodes WHERE node_id = ?")
+        .bind(nodeId).first<{ generation: number; state: string; last_heartbeat_at: number | null }>();
+      expect(current?.last_heartbeat_at).toBeNull();
+      expect(current?.generation).toBe(change === "generation" ? 2 : 1);
+      expect(current?.state).toBe(change === "revoked" ? "revoked" : "enabled");
+    },
+  );
 
   it("requires exact fingerprint approval, starts paused, audits lifecycle, and reports heartbeat status", async () => {
     const { bindings } = testEnv({ oauth: true });
@@ -319,6 +467,15 @@ describe("fleet node enrollment and operator lifecycle", () => {
       action: "approve", expectedFingerprint: fingerprint, capacity: 1, capabilities: ["task:patch"],
     });
     expect(approved.response.status).toBe(200);
+    const peerKey = await createSigningKey();
+    const peerNextKey = await createSigningKey();
+    expect((await signedEnroll(bindings, peerKey, "node-delta")).status).toBe(202);
+    const peerFingerprint = await keyFingerprint(peerKey);
+    expect((await dashboardCall(bindings, "/dashboard/api/fleet/nodes/node-delta/actions", "POST", {
+      action: "approve", expectedFingerprint: peerFingerprint, capacity: 1, capabilities: ["task:patch"],
+    })).response.status).toBe(200);
+    expect((await handleRequest(await signedNodeRequest(peerNextKey, "node-delta", 2,
+      "/v1/worker/fleet/rotate-request", { publicKey: peerNextKey.publicHex }), bindings)).status).toBe(202);
     const newKey = await createSigningKey();
     const proposed = await handleRequest(
       await signedNodeRequest(newKey, "node-gamma", 2, "/v1/worker/fleet/rotate-request", { publicKey: newKey.publicHex }),
@@ -330,6 +487,10 @@ describe("fleet node enrollment and operator lifecycle", () => {
     const rotated = await dashboardCall(bindings, actionPath, "POST", { action: "rotate", expectedFingerprint: newFingerprint });
     expect(rotated.response.status).toBe(200);
     expect(rotated.body.data).toMatchObject({ generation: 2, state: "paused", fingerprint: newFingerprint });
+    expect(await bindings.DB.prepare("SELECT node_id FROM fleet_rotation_requests WHERE node_id = ?")
+      .bind("node-gamma").first()).toBeNull();
+    expect(await bindings.DB.prepare("SELECT generation, public_key FROM fleet_rotation_requests WHERE node_id = ?")
+      .bind("node-delta").first()).toMatchObject({ generation: 2, public_key: peerNextKey.publicHex });
 
     const oldKey = await handleRequest(
       await signedNodeRequest(original, "node-gamma", 1, "/v1/worker/fleet/heartbeat", { active: 0 }),
@@ -341,6 +502,196 @@ describe("fleet node enrollment and operator lifecycle", () => {
       bindings,
     );
     expect(newKeyRequest.status).toBe(200);
+  });
+
+  it("checks candidate possession before revealing whether that key is already registered", async () => {
+    const { bindings } = testEnv({ oauth: true });
+    const targetKey = await createSigningKey();
+    const otherKey = await createSigningKey();
+    expect((await signedEnroll(bindings, targetKey, "node-target")).status).toBe(202);
+    expect((await signedEnroll(bindings, otherKey, "node-key-owner")).status).toBe(202);
+    const targetFingerprint = await keyFingerprint(targetKey);
+    expect((await dashboardCall(bindings, "/dashboard/api/fleet/nodes/node-target/actions", "POST", {
+      action: "approve", expectedFingerprint: targetFingerprint, capacity: 1, capabilities: ["task:patch"],
+    })).response.status).toBe(200);
+
+    const attempt = await handleRequest(await signedNodeRequest(
+      targetKey, "node-target", 2, "/v1/worker/fleet/rotate-request", { publicKey: otherKey.publicHex },
+    ), bindings);
+    expect(attempt.status).toBe(401);
+    expect((await attempt.json() as any).error.code).toBe("FLEET_PROOF_INVALID");
+    expect(await bindings.DB.prepare("SELECT node_id FROM fleet_rotation_requests WHERE node_id = ?")
+      .bind("node-target").first()).toBeNull();
+  });
+
+  it("bounds next-key-only rotation requests and requires exact operator approval before recovery", async () => {
+    const { bindings } = testEnv({ oauth: true });
+    const currentKey = await createSigningKey();
+    const nuisanceKey = await createSigningKey();
+    const intendedKey = await createSigningKey();
+    const nodeId = "node-rotation-recovery";
+    expect((await signedEnroll(bindings, currentKey, nodeId)).status).toBe(202);
+    const currentFingerprint = await keyFingerprint(currentKey);
+    const actionPath = "/dashboard/api/fleet/nodes/" + nodeId + "/actions";
+    expect((await dashboardCall(bindings, actionPath, "POST", {
+      action: "approve", expectedFingerprint: currentFingerprint, capacity: 1, capabilities: ["task:patch"],
+    })).response.status).toBe(200);
+
+    const nuisance = await handleRequest(await signedNodeRequest(
+      nuisanceKey, nodeId, 2, "/v1/worker/fleet/rotate-request", { publicKey: nuisanceKey.publicHex },
+    ), bindings);
+    expect(nuisance.status).toBe(202);
+    const before = await bindings.DB.prepare("SELECT generation, public_key, state FROM fleet_nodes WHERE node_id = ?")
+      .bind(nodeId).first<{ generation: number; public_key: string; state: string }>();
+    expect(before).toMatchObject({ generation: 1, public_key: currentKey.publicHex, state: "paused" });
+
+    const intendedFingerprint = await keyFingerprint(intendedKey);
+    const mismatch = await dashboardCall(bindings, actionPath, "POST", {
+      action: "rotate", expectedFingerprint: intendedFingerprint,
+    });
+    expect(mismatch.response.status).toBe(409);
+    expect(mismatch.body.error.code).toBe("FLEET_KEY_MISMATCH");
+    expect(await bindings.DB.prepare("SELECT COUNT(*) AS count FROM fleet_audit WHERE node_id = ? AND action = 'rotate'")
+      .bind(nodeId).first()).toMatchObject({ count: 0 });
+
+    const now = Date.now();
+    await bindings.DB.prepare("UPDATE fleet_rotation_requests SET created_at = ?, expires_at = ? WHERE node_id = ?")
+      .bind(now - 600_000, now - 1, nodeId).run();
+    expect((await handleRequest(await signedNodeRequest(
+      intendedKey, nodeId, 2, "/v1/worker/fleet/rotate-request", { publicKey: intendedKey.publicHex },
+    ), bindings)).status).toBe(202);
+    const recovered = await dashboardCall(bindings, actionPath, "POST", {
+      action: "rotate", expectedFingerprint: intendedFingerprint,
+    });
+    expect(recovered.response.status).toBe(200);
+    expect(recovered.body.data).toMatchObject({ generation: 2, fingerprint: intendedFingerprint, state: "paused" });
+  });
+
+  it.each(["claimed", "running", "cancel_requested"] as const)(
+    "blocks rotation and keeps expired %s work visible until it is reconciled",
+    async (status) => {
+      const { bindings } = testEnv({ oauth: true });
+      const currentKey = await createSigningKey();
+      const nextKey = await createSigningKey();
+      const nodeId = "node-expired-" + status;
+      const run = await submit(bindings, validRequest());
+      const runId = run.body.data.id as string;
+      expect((await claimRun(bindings, runId, nodeId, crypto.randomUUID())).response.status).toBe(200);
+      const claimedRun = await support.getRun(bindings.DB, runId);
+      expect(claimedRun).not.toBeNull();
+      const runExpiry = Date.parse(claimedRun!.expires_at);
+      expect(Number.isFinite(runExpiry)).toBe(true);
+      vi.useFakeTimers();
+      vi.setSystemTime(runExpiry + 1);
+      try {
+        expect((await signedEnroll(bindings, currentKey, nodeId)).status).toBe(202);
+        const currentFingerprint = await keyFingerprint(currentKey);
+        const actionPath = "/dashboard/api/fleet/nodes/" + nodeId + "/actions";
+        expect((await dashboardCall(bindings, actionPath, "POST", {
+          action: "approve", expectedFingerprint: currentFingerprint, capacity: 1, capabilities: ["task:patch"],
+        })).response.status).toBe(200);
+        await bindings.DB.prepare("UPDATE runs SET status = ? WHERE id = ?").bind(status, runId).run();
+        expect((await handleRequest(await signedNodeRequest(
+          nextKey, nodeId, 2, "/v1/worker/fleet/rotate-request", { publicKey: nextKey.publicHex },
+        ), bindings)).status).toBe(202);
+
+        const listing = await dashboardCall(bindings, "/dashboard/api/fleet/nodes");
+        const node = listing.body.data.nodes.find((item: { nodeId: string }) => item.nodeId === nodeId);
+        expect(node.activeRunId).toBe(runId);
+        const rotate = await dashboardCall(bindings, actionPath, "POST", {
+          action: "rotate", expectedFingerprint: await keyFingerprint(nextKey),
+        });
+        expect(rotate.response.status).toBe(409);
+        expect(rotate.body.error.code).toBe("FLEET_NODE_HAS_ACTIVE_RUN");
+        const current = await bindings.DB.prepare("SELECT generation, public_key, state FROM fleet_nodes WHERE node_id = ?")
+          .bind(nodeId).first();
+        expect(current).toMatchObject({ generation: 1, public_key: currentKey.publicHex, state: "paused" });
+        expect(await bindings.DB.prepare("SELECT public_key FROM fleet_rotation_requests WHERE node_id = ?")
+          .bind(nodeId).first()).toMatchObject({ public_key: nextKey.publicHex });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("preserves the exact rotation proof and audit history when state changes before atomic commit", async () => {
+    const { bindings } = testEnv({ oauth: true });
+    const currentKey = await createSigningKey();
+    const nextKey = await createSigningKey();
+    const nodeId = "node-rotation-race";
+    expect((await signedEnroll(bindings, currentKey, nodeId)).status).toBe(202);
+    const currentFingerprint = await keyFingerprint(currentKey);
+    const nextFingerprint = await keyFingerprint(nextKey);
+    const actionPath = "/dashboard/api/fleet/nodes/" + nodeId + "/actions";
+    expect((await dashboardCall(bindings, actionPath, "POST", {
+      action: "approve", expectedFingerprint: currentFingerprint, capacity: 1, capabilities: ["task:patch"],
+    })).response.status).toBe(200);
+    expect((await handleRequest(await signedNodeRequest(
+      nextKey, nodeId, 2, "/v1/worker/fleet/rotate-request", { publicKey: nextKey.publicHex },
+    ), bindings)).status).toBe(202);
+
+    const racedDb = databaseWithBeforeBatch(bindings.DB, async () => {
+      await bindings.DB.prepare("UPDATE fleet_nodes SET state = 'enabled' WHERE node_id = ?").bind(nodeId).run();
+    });
+    const rotate = await dashboardCall({ ...bindings, DB: racedDb }, actionPath, "POST", {
+      action: "rotate", expectedFingerprint: nextFingerprint,
+    });
+    expect(rotate.response.status).toBe(409);
+    expect(rotate.body.error.code).toBe("FLEET_STATE_CONFLICT");
+    expect(await bindings.DB.prepare("SELECT generation, public_key, state FROM fleet_nodes WHERE node_id = ?")
+      .bind(nodeId).first()).toMatchObject({ generation: 1, public_key: currentKey.publicHex, state: "enabled" });
+    expect(await bindings.DB.prepare("SELECT generation, public_key FROM fleet_rotation_requests WHERE node_id = ?")
+      .bind(nodeId).first()).toMatchObject({ generation: 2, public_key: nextKey.publicHex });
+    expect(await bindings.DB.prepare("SELECT COUNT(*) AS count FROM fleet_audit WHERE node_id = ? AND action = 'rotate'")
+      .bind(nodeId).first()).toMatchObject({ count: 0 });
+  });
+
+  it("does not fall back from partial or invalid fleet credentials to the legacy bearer path", async () => {
+    const { bindings } = testEnv({ oauth: true });
+    const currentKey = await createSigningKey();
+    const nodeId = "node-no-fallback";
+    const run = await submit(bindings, validRequest());
+    const runId = run.body.data.id as string;
+    const claimCallbackId = crypto.randomUUID();
+    expect((await claimRun(bindings, runId, nodeId, claimCallbackId)).response.status).toBe(200);
+    expect((await signedEnroll(bindings, currentKey, nodeId)).status).toBe(202);
+    const fingerprint = await keyFingerprint(currentKey);
+    expect((await dashboardCall(bindings, "/dashboard/api/fleet/nodes/" + nodeId + "/actions", "POST", {
+      action: "approve", expectedFingerprint: fingerprint, capacity: 1, capabilities: ["task:patch"],
+    })).response.status).toBe(200);
+    const route = origin + "/v1/worker/runs/" + runId + "/started";
+    const callbackId = crypto.randomUUID();
+    const callback = {
+      contractVersion: "1", callbackId, claimCallbackId, workerId: nodeId, startedAt: new Date().toISOString(),
+    };
+    const body = JSON.stringify(callback);
+    const partial = await handleRequest(new Request(route, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${support.WORKER_TOKEN}`,
+        "content-type": "application/json",
+        "x-soyuz-worker-id": nodeId,
+        "x-fleet-generation": "1",
+      },
+      body,
+    }), bindings);
+    expect(partial.status, await partial.clone().text()).toBe(401);
+    expect((await partial.json() as any).error.code).toBe("FLEET_UNAUTHORIZED");
+
+    const invalid = await signedNodeRequest(currentKey, nodeId, 1, "/v1/worker/runs/" + runId + "/started", callback,
+      crypto.randomUUID().replaceAll("-", ""), crypto.randomUUID(), claimCallbackId);
+    invalid.headers.set("x-fleet-signature", "0".repeat(128));
+    invalid.headers.set("authorization", `Bearer ${support.WORKER_TOKEN}`);
+    const invalidResponse = await handleRequest(invalid, bindings);
+    expect(invalidResponse.status, await invalidResponse.clone().text()).toBe(401);
+    expect((await invalidResponse.json() as any).error.code).toBe("FLEET_UNAUTHORIZED");
+    expect(await support.getRun(bindings.DB, runId)).toMatchObject({ status: "claimed", worker_id: nodeId });
+    const validSigned = await handleRequest(await signedNodeRequest(
+      currentKey, nodeId, 1, "/v1/worker/runs/" + runId + "/started", callback,
+      crypto.randomUUID().replaceAll("-", ""), crypto.randomUUID(), claimCallbackId,
+    ), bindings);
+    expect(validSigned.status).toBe(200);
+    expect(await support.getRun(bindings.DB, runId)).toMatchObject({ status: "running", worker_id: nodeId });
   });
 
   it("expires pending proof material in bounded batches and preserves a nonce at its expiry boundary", async () => {

@@ -2,6 +2,8 @@ import {
   verifyFleet,
   verifyFleetProof,
   type FleetEnrollmentProof,
+  type FleetHeartbeatResult,
+  type FleetHeartbeatState,
   type FleetHeartbeatReport,
   type NodePrincipal,
 } from "../contracts/fleet-v1";
@@ -548,7 +550,8 @@ async function recordHeartbeat(request: Request, env: Env, body: unknown, reques
   if (principal instanceof Response) return principal;
   const result = await persistHeartbeat(env, principal, report, Date.now(), requestId);
   if (result instanceof Response) return result;
-  return successResponse(requestId, { accepted: true, ...result, lastHeartbeatAt: iso(result.lastHeartbeatAt) });
+  const data: FleetHeartbeatResult = { accepted: true, ...result, lastHeartbeatAt: iso(result.lastHeartbeatAt) };
+  return successResponse(requestId, data);
 }
 
 async function authenticateHeartbeat(
@@ -571,20 +574,20 @@ async function persistHeartbeat(
   report: FleetHeartbeatReport,
   now: number,
   requestId: string,
-): Promise<{ recorded: boolean; lastHeartbeatAt: number | null } | Response> {
+): Promise<{ recorded: boolean; lastHeartbeatAt: number | null; state: FleetHeartbeatState } | Response> {
   try {
     const row = await env.DB.prepare(`UPDATE fleet_nodes
       SET last_heartbeat_at = ?, reported_active = ?, software_version = ?, architecture = ?, updated_at = ?
       WHERE node_id = ? AND generation = ? AND state IN ('paused', 'enabled', 'draining')
         AND (last_heartbeat_at IS NULL OR last_heartbeat_at <= ? OR reported_active <> ?
           OR software_version IS NOT ? OR architecture IS NOT ?)
-      RETURNING last_heartbeat_at`)
+      RETURNING last_heartbeat_at, state`)
       .bind(now, report.active, report.softwareVersion ?? null, report.architecture ?? null, now,
         principal.nodeId, principal.generation, now - HEARTBEAT_WRITE_INTERVAL_MS,
         report.active, report.softwareVersion ?? null, report.architecture ?? null)
-      .first<{ last_heartbeat_at: number }>();
-    if (row) return { recorded: true, lastHeartbeatAt: row.last_heartbeat_at };
-    return readThrottledHeartbeat(env, principal, requestId);
+      .first<{ last_heartbeat_at: number; state: FleetHeartbeatState }>();
+    if (row) return { recorded: true, lastHeartbeatAt: row.last_heartbeat_at, state: row.state };
+    return await readThrottledHeartbeat(env, principal, requestId);
   } catch {
     return errorResponse(requestId, 503, "FLEET_HEARTBEAT_UNAVAILABLE", "Soyuz could not record the node heartbeat");
   }
@@ -594,11 +597,14 @@ async function readThrottledHeartbeat(
   env: Env,
   principal: NodePrincipal,
   requestId: string,
-): Promise<{ recorded: false; lastHeartbeatAt: number | null } | Response> {
-  const current = await env.DB.prepare("SELECT last_heartbeat_at FROM fleet_nodes WHERE node_id = ? AND generation = ? AND state IN ('paused','enabled','draining')")
-    .bind(principal.nodeId, principal.generation).first<{ last_heartbeat_at: number | null }>();
+): Promise<{ recorded: false; lastHeartbeatAt: number | null; state: FleetHeartbeatState } | Response> {
+  const current = await env.DB.prepare("SELECT last_heartbeat_at, state FROM fleet_nodes WHERE node_id = ? AND generation = ? AND state IN ('paused','enabled','draining')")
+    .bind(principal.nodeId, principal.generation).first<{
+      last_heartbeat_at: number | null;
+      state: FleetHeartbeatState;
+    }>();
   return current
-    ? { recorded: false, lastHeartbeatAt: current.last_heartbeat_at }
+    ? { recorded: false, lastHeartbeatAt: current.last_heartbeat_at, state: current.state }
     : errorResponse(requestId, 401, "FLEET_UNAUTHORIZED", "Fleet identity changed before the heartbeat was recorded");
 }
 
@@ -610,7 +616,7 @@ async function listFleetNodes(env: Env, requestId: string): Promise<Response> {
         n.enrollment_expires_at, n.created_at, n.updated_at, n.last_heartbeat_at,
         n.reported_active, n.software_version, n.architecture,
         (SELECT r.id FROM runs r WHERE r.worker_id = n.node_id
-          AND r.status IN ('claimed', 'running', 'cancel_requested') AND r.expires_at > ?
+          AND r.status IN ('claimed', 'running', 'cancel_requested')
           ORDER BY r.created_at ASC, r.id ASC LIMIT 1) AS active_run_id,
         rotation.generation AS rotation_generation,
         rotation.public_key AS rotation_public_key,
@@ -619,7 +625,7 @@ async function listFleetNodes(env: Env, requestId: string): Promise<Response> {
       LEFT JOIN fleet_rotation_requests rotation ON rotation.node_id = n.node_id AND rotation.expires_at > ?
       ORDER BY CASE n.state WHEN 'pending' THEN 0 WHEN 'enabled' THEN 1 WHEN 'draining' THEN 2
         WHEN 'paused' THEN 3 WHEN 'rejected' THEN 4 ELSE 5 END, n.node_id`)
-      .bind(new Date(now).toISOString(), now).all<FleetNodeRow>();
+      .bind(now).all<FleetNodeRow>();
     const nodes = await Promise.all((rows.results ?? []).map(async (row) => ({
       nodeId: row.node_id,
       generation: row.generation,
@@ -789,8 +795,8 @@ async function validateRotationCommit(
   let active: { id: string } | null;
   try {
     active = await env.DB.prepare(`SELECT id FROM runs WHERE worker_id = ?
-      AND status IN ('claimed', 'running', 'cancel_requested') AND expires_at > ? LIMIT 1`)
-      .bind(current.node_id, new Date(now).toISOString()).first<{ id: string }>();
+      AND status IN ('claimed', 'running', 'cancel_requested') LIMIT 1`)
+      .bind(current.node_id).first<{ id: string }>();
   } catch {
     return errorResponse(requestId, 503, "RUN_READ_UNAVAILABLE", "Soyuz could not verify active run state before key rotation");
   }
@@ -833,15 +839,19 @@ async function commitRotation(
           AND EXISTS (SELECT 1 FROM fleet_rotation_requests proof WHERE proof.node_id = fleet_nodes.node_id
             AND proof.generation = ? AND proof.public_key = ? AND proof.expires_at > ?)
           AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.worker_id = fleet_nodes.node_id
-            AND r.status IN ('claimed','running','cancel_requested') AND r.expires_at > ?)`)
+            AND r.status IN ('claimed','running','cancel_requested'))`)
         .bind(rotation.generation, rotation.public_key, now,
           current.node_id, current.generation, current.public_key,
-          rotation.generation, rotation.public_key, now, new Date(now).toISOString()),
+          rotation.generation, rotation.public_key, now),
       env.DB.prepare(`INSERT INTO fleet_audit(audit_id,node_id,generation,action,actor,key_fingerprint,occurred_at,details_json)
         SELECT ?, ?, ?, 'rotate', ?, ?, ?, ? WHERE changes() = 1`)
         .bind(auditId, current.node_id, rotation.generation, actor, nextFingerprint, now, details),
-      env.DB.prepare(`DELETE FROM fleet_rotation_requests WHERE node_id = ? AND generation = ? AND public_key = ?`)
-        .bind(current.node_id, rotation.generation, rotation.public_key),
+      env.DB.prepare(`DELETE FROM fleet_rotation_requests
+        WHERE node_id = ? AND generation = ? AND public_key = ?
+          AND EXISTS (SELECT 1 FROM fleet_audit audit
+            WHERE audit.audit_id = ? AND audit.node_id = ? AND audit.generation = ? AND audit.action = 'rotate')`)
+        .bind(current.node_id, rotation.generation, rotation.public_key,
+          auditId, current.node_id, rotation.generation),
     ]);
     if (Number(results[0]?.meta?.changes ?? 0) !== 1) {
       return errorResponse(requestId, 409, "FLEET_STATE_CONFLICT", "The node or pending rotation changed before key rotation");
