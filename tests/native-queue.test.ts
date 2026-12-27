@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import fleetVectors from "../fixtures/fleet-v1.json" with { type: "json" };
 import * as support from "./support/api-test-helpers";
 import soyuzWorker from "../src/index";
 import type { Env } from "../src/env";
@@ -26,29 +25,12 @@ type WorkerWithQueue = typeof soyuzWorker & {
 };
 
 const queueWorker = soyuzWorker as WorkerWithQueue;
-const vector = fleetVectors[2] as { publicKey: string };
-const privateSeed = new Uint8Array(32).fill(7);
-const pkcs8Prefix = Uint8Array.from([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]);
-let signingKey: CryptoKey;
+const signingKeys = new Map<string, CryptoKey>();
 
 beforeEach(async () => {
   await clearDatabase();
-  signingKey ??= await crypto.subtle.importKey(
-    "pkcs8",
-    Uint8Array.from([...pkcs8Prefix, ...privateSeed]),
-    { name: "Ed25519" },
-    false,
-    ["sign"],
-  );
+  signingKeys.clear();
   const { bindings } = testEnv();
-  await bindings.DB.prepare(`CREATE TABLE IF NOT EXISTS fleet_nodes (
-    node_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, public_key TEXT NOT NULL,
-    state TEXT NOT NULL, capacity INTEGER NOT NULL, capabilities TEXT NOT NULL
-  )`).run();
-  await bindings.DB.prepare(`CREATE TABLE IF NOT EXISTS fleet_nonces (
-    node_id TEXT NOT NULL, generation INTEGER NOT NULL, nonce TEXT NOT NULL,
-    expires_at INTEGER NOT NULL, PRIMARY KEY (node_id, generation, nonce)
-  )`).run();
   await bindings.DB.prepare("DELETE FROM fleet_nonces").run();
   await bindings.DB.prepare("DELETE FROM fleet_nodes").run();
 });
@@ -63,9 +45,15 @@ async function deliver(env: Env, messages: TestMessage[], queueName = "soyuz-run
 }
 
 async function addNode(env: Env, nodeId: string, capabilities = ["task:patch", "task:inspect"], state = "enabled") {
-  await env.DB.prepare(`INSERT INTO fleet_nodes (node_id, generation, public_key, state, capacity, capabilities)
-    VALUES (?, 1, ?, ?, 4, ?)`)
-    .bind(nodeId, vector.publicKey, state, JSON.stringify(capabilities)).run();
+  const keyPair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const publicKey = Array.from(new Uint8Array(await crypto.subtle.exportKey("raw", keyPair.publicKey)))
+    .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  signingKeys.set(nodeId, keyPair.privateKey);
+  const createdAt = Date.now();
+  await env.DB.prepare(`INSERT INTO fleet_nodes (
+    node_id, generation, public_key, state, capacity, capabilities, created_at, updated_at
+  ) VALUES (?, 1, ?, ?, 4, ?, ?, ?)`)
+    .bind(nodeId, publicKey, state, JSON.stringify(capabilities), createdAt, createdAt).run();
 }
 
 async function signedClaim(nodeId: string, requestId = crypto.randomUUID(), nonce = crypto.randomUUID().replaceAll("-", "")) {
@@ -86,6 +74,8 @@ async function signedClaim(nodeId: string, requestId = crypto.randomUUID(), nonc
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
   const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const payload = ["soyuz-fleet-v1", "POST", url, ...fields, hash].join("\n");
+  const signingKey = signingKeys.get(nodeId);
+  if (!signingKey) throw new Error(`No signing key exists for test node ${nodeId}`);
   const signature = await crypto.subtle.sign("Ed25519", signingKey, new TextEncoder().encode(payload));
   const signatureHex = Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join("");
   return new Request(url, {
