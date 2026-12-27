@@ -9,7 +9,8 @@ import { handleClientArtifacts } from "../api/artifacts";
 import { handleRunOutcomes } from "../api/run-outcomes";
 import type { PublicationRow } from "../publication/lifecycle";
 import { errorResponse, rateLimitedResponse, requestIdFor, successResponse } from "../api/http";
-import { isAllowedGithubUser, SOYUZ_READ_SCOPE, type OAuthProps } from "./oauth-policy";
+import { isAllowedGithubUser, SOYUZ_FLEET_MANAGE_SCOPE, SOYUZ_READ_SCOPE, type OAuthProps } from "./oauth-policy";
+import { handleFleetDashboardRequest } from "../api/fleet-registry";
 
 const API_PREFIX = "/dashboard/api";
 
@@ -24,34 +25,71 @@ export async function handleDashboardApiRequest(
   const path = url.pathname.slice(API_PREFIX.length) || "/";
   const segments = path.split("/").filter(Boolean);
   const requestId = requestIdFor(request);
-  if (request.method === "POST" && segments.length === 2 && segments[0] === "analysis" && segments[1] === "decisions") {
-    let outcome: RateLimitOutcome;
-    try {
-      outcome = await env.JEV_DECISION_LIMITER.limit({ key: access.context.props.githubUserId });
-    } catch {
-      return errorResponse(requestId, 503, "RATE_LIMITER_UNAVAILABLE", "JEV analysis is temporarily unavailable. Retry shortly.");
-    }
-    if (!outcome.success) return rateLimitedResponse(requestId);
-    const { handleJevAnalysisRequest } = await import("../jev/analysis");
-    return handleJevAnalysisRequest(request, env, requestId);
+  const analysisResponse = await handleDashboardAnalysisPost(request, env, segments, requestId, access.context.props.githubUserId);
+  if (analysisResponse) return analysisResponse;
+  if (segments[0] === "fleet") {
+    return handleDashboardFleetRequest(request, env, url, segments, requestId, access.context);
   }
-  if (request.method === "POST" && segments.length === 2 && segments[0] === "analysis" && segments[1] === "feedback") {
-    let outcome: RateLimitOutcome;
-    try {
-      outcome = await env.JEV_DECISION_LIMITER.limit({ key: access.context.props.githubUserId });
-    } catch {
-      return errorResponse(requestId, 503, "RATE_LIMITER_UNAVAILABLE", "Analysis feedback is temporarily unavailable. Retry shortly.");
-    }
-    if (!outcome.success) return rateLimitedResponse(requestId);
-    const { handleJevFeedbackRequest } = await import("../jev/feedback");
-    return handleJevFeedbackRequest(request, env, access.context.props.githubUserId, requestId);
-  }
-  if (request.method !== "GET") return errorResponse(requestId, 405, "METHOD_NOT_ALLOWED", "The dashboard is read-only except for authenticated JEV decision and feedback requests.");
+  if (request.method !== "GET") return errorResponse(requestId, 405, "METHOD_NOT_ALLOWED", "The dashboard accepts only authenticated JEV and Fleet actions.");
   if (segments.length === 2 && segments[0] === "analysis" && segments[1] === "feedback-summary") {
     const { handleJevFeedbackSummaryRequest } = await import("../jev/feedback");
     return handleJevFeedbackSummaryRequest(env, requestId);
   }
   return routeDashboardApiRequest(request, env, url, segments, requestId, access.context, context);
+}
+
+async function handleDashboardAnalysisPost(
+  request: Request,
+  env: Env,
+  segments: string[],
+  requestId: string,
+  githubUserId: string,
+): Promise<Response | null> {
+  if (request.method !== "POST" || segments[0] !== "analysis" || segments.length !== 2) return null;
+  if (segments[1] === "decisions") {
+    const rateLimit = await enforceJevDecisionRateLimit(env, githubUserId, requestId, "JEV analysis");
+    if (rateLimit) return rateLimit;
+    const { handleJevAnalysisRequest } = await import("../jev/analysis");
+    return handleJevAnalysisRequest(request, env, requestId);
+  }
+  if (segments[1] === "feedback") {
+    const rateLimit = await enforceJevDecisionRateLimit(env, githubUserId, requestId, "Analysis feedback");
+    if (rateLimit) return rateLimit;
+    const { handleJevFeedbackRequest } = await import("../jev/feedback");
+    return handleJevFeedbackRequest(request, env, githubUserId, requestId);
+  }
+  return null;
+}
+
+async function enforceJevDecisionRateLimit(
+  env: Env,
+  githubUserId: string,
+  requestId: string,
+  action: string,
+): Promise<Response | null> {
+  try {
+    const outcome = await env.JEV_DECISION_LIMITER.limit({ key: githubUserId });
+    return outcome.success ? null : rateLimitedResponse(requestId);
+  } catch {
+    return errorResponse(requestId, 503, "RATE_LIMITER_UNAVAILABLE", `${action} is temporarily unavailable. Retry shortly.`);
+  }
+}
+
+function handleDashboardFleetRequest(
+  request: Request,
+  env: Env,
+  url: URL,
+  segments: string[],
+  requestId: string,
+  context: OAuthResourceContext<OAuthProps>,
+): Promise<Response> {
+  const isManagementAction = request.method === "POST" && segments.length === 4
+    && segments[1] === "nodes" && segments[3] === "actions";
+  if (isManagementAction && !context.auth.scope.includes(SOYUZ_FLEET_MANAGE_SCOPE)) {
+    return Promise.resolve(insufficientScope(context.auth, [SOYUZ_FLEET_MANAGE_SCOPE]));
+  }
+  return handleFleetDashboardRequest(request, env, url, requestId, context.props)
+    .then((response) => response ?? errorResponse(requestId, 404, "NOT_FOUND", "Fleet route was not found"));
 }
 
 async function routeDashboardApiRequest(

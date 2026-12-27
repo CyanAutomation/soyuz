@@ -202,7 +202,7 @@ export function cookieHeader(response: Response): string {
     .join("; ");
 }
 
-export async function beginOAuthConsent(env: Env) {
+export async function beginOAuthConsent(env: Env, scopes = ["soyuz:read"]) {
   const registration = await call(env, "/oauth/register", {
     method: "POST",
     body: {
@@ -221,7 +221,7 @@ export async function beginOAuthConsent(env: Env) {
   authorize.searchParams.set("client_id", registration.body.client_id);
   authorize.searchParams.set("redirect_uri", "https://client.example.test/callback");
   authorize.searchParams.set("response_type", "code");
-  authorize.searchParams.set("scope", "soyuz:read");
+  authorize.searchParams.set("scope", scopes.join(" "));
   authorize.searchParams.set("resource", "https://soyuz.test/");
   authorize.searchParams.set("state", "consent-test-state");
   authorize.searchParams.set("code_challenge", challenge);
@@ -317,6 +317,9 @@ async function clearDatabaseTables(database: D1Database): Promise<void> {
     database.prepare("DELETE FROM artifact_upload_metrics"),
     database.prepare("DELETE FROM artifact_reconciliation_metrics"),
     database.prepare("DELETE FROM artifact_reconciliation_state"),
+    database.prepare("DELETE FROM fleet_rotation_requests"),
+    database.prepare("DELETE FROM fleet_nonces"),
+    database.prepare("DELETE FROM fleet_nodes"),
     database.prepare("DELETE FROM run_idempotency_keys"),
     database.prepare("DELETE FROM jev_feedback"),
     database.prepare("DELETE FROM runs"),

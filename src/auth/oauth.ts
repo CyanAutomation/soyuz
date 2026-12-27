@@ -12,6 +12,7 @@ import { requestIdFor } from "../api/http";
 import { sha256Hex } from "../lib/sha256";
 import {
   isAllowedGithubUser,
+  SOYUZ_FLEET_MANAGE_SCOPE,
   SOYUZ_READ_SCOPE,
   type OAuthProps,
 } from "./oauth-policy";
@@ -97,7 +98,7 @@ export function oauthProviderOptions(origin: string): OAuthProviderOptions<Env> 
     tokenEndpoint: "/oauth/token",
     clientRegistrationEndpoint: "/oauth/register",
     cookiePrefix: OAUTH_COOKIE_PREFIX,
-    scopesSupported: [SOYUZ_READ_SCOPE, "offline_access"],
+    scopesSupported: [SOYUZ_READ_SCOPE, SOYUZ_FLEET_MANAGE_SCOPE, "offline_access"],
     requiredScopes: [SOYUZ_READ_SCOPE],
     resourceMetadata: {
       resource,
@@ -134,6 +135,8 @@ function consentScopeLabel(scope: string): string {
   switch (scope) {
     case SOYUZ_READ_SCOPE:
       return "View run status, history, and files";
+    case SOYUZ_FLEET_MANAGE_SCOPE:
+      return "Approve, enable, drain, pause, rotate, and revoke fleet nodes";
     case "offline_access":
       return "Stay signed in";
     default:

@@ -124,3 +124,29 @@ test("nonces are unique and audit rows are immutable within bounded retention", 
     "expired audit rows can be pruned after retention");
   db.close();
 });
+
+test("0015 adds bounded heartbeat metadata and exact next-generation rotation proofs", () => {
+  const db = migratedDb();
+  const columns = db.prepare("PRAGMA table_info(fleet_nodes)").all() as Array<{ name: string }>;
+  assert.ok(columns.some((column) => column.name === "last_heartbeat_at"));
+  assert.ok(columns.some((column) => column.name === "reported_active"));
+  assert.ok(columns.some((column) => column.name === "software_version"));
+  assert.ok(columns.some((column) => column.name === "architecture"));
+  const insertNode = db.prepare(`INSERT INTO fleet_nodes(node_id,generation,public_key,state,capabilities,capacity,created_at,updated_at)
+    VALUES(?,1,?,'paused','[]',0,100,100)`);
+  insertNode.run("host_A", "a".repeat(64));
+  insertNode.run("host_B", "b".repeat(64));
+  const defaults = db.prepare("SELECT reported_active,last_heartbeat_at FROM fleet_nodes WHERE node_id='host_A'").get();
+  assert.deepEqual({ ...defaults }, { reported_active: 0, last_heartbeat_at: null });
+  db.prepare("UPDATE fleet_nodes SET reported_active=1,last_heartbeat_at=200,software_version='1.2.3',architecture='arm64' WHERE node_id='host_A'").run();
+  assert.throws(() => db.prepare("UPDATE fleet_nodes SET reported_active=2 WHERE node_id='host_A'").run());
+  assert.throws(() => db.prepare("UPDATE fleet_nodes SET software_version='bad version' WHERE node_id='host_A'").run());
+
+  const insertRotation = db.prepare(`INSERT INTO fleet_rotation_requests(node_id,generation,public_key,created_at,expires_at)
+    VALUES(?,2,?,100,600100)`);
+  insertRotation.run("host_A", "c".repeat(64));
+  assert.throws(() => insertRotation.run("host_B", "c".repeat(64)), "a candidate key cannot be pending for two nodes");
+  assert.throws(() => db.prepare(`INSERT INTO fleet_rotation_requests(node_id,generation,public_key,created_at,expires_at)
+    VALUES('host_B',2,?,?,700101)`).run("d".repeat(64), 100), "rotation expiry cannot exceed ten minutes");
+  db.close();
+});

@@ -10,6 +10,8 @@ import { handleWorkerPublication, handleClientPublicationStatus } from "./api/pu
 import { errorResponse, rateLimitedResponse } from "./api/http";
 import { handleWorkerCallbacks } from "./api/workers";
 import { handleFleetAssignmentRequest } from "./api/fleet-assignments";
+import { authorizeFleetRunRequest, authenticateWorkerFleetRequest, handleFleetNodeRequest } from "./api/fleet-registry";
+import type { NodePrincipal } from "./contracts/fleet-v1";
 import { handleKirisameOperatorPreflight } from "./api/operator-preflight";
 import { handleOperatorSyntheticSmoke } from "./api/operator-synthetic-smoke";
 import type { Env } from "./env";
@@ -90,21 +92,62 @@ export async function handleOAuthRequest(
 }
 
 export async function handleWorkerRequest(request: Request, env: Env, url: URL, requestId: string): Promise<Response> {
+  const fleetNode = await handleFleetNodeRequest(request, env, url, requestId);
+  if (fleetNode) return fleetNode;
   const fleetAssignment = await handleFleetAssignmentRequest(request, env, url, requestId);
   if (fleetAssignment) return fleetAssignment;
   if (env.FLEET_ASSIGNMENTS_ENABLED === "true" && request.method === "POST"
     && /^\/v1\/worker\/runs\/[0-9a-f-]+\/claim$/i.test(url.pathname)) {
     return errorResponse(requestId, 410, "LEGACY_CLAIM_DISABLED", "Legacy shared-key claims are disabled while managed fleet assignment is enabled");
   }
-  if (!isBearerTokenConfigured(env.WORKER_API_TOKEN)) {
-    return errorResponse(requestId, 503, "AUTHENTICATION_UNAVAILABLE", "Worker API-key authentication is not configured. Contact the service administrator.");
+  const access = await authorizeWorkerRequest(request, env, url, requestId);
+  if ("response" in access) return access.response;
+  if (access.principal) {
+    const ownerError = await authorizeFleetRunRequest(request, env, url, access.principal, requestId);
+    if (ownerError) return ownerError;
   }
-  if (!(await hasBearerToken(request, env.WORKER_API_TOKEN, {
+  return dispatchWorkerRequest(request, env, url, requestId);
+}
+
+type WorkerAccess = { principal?: NodePrincipal } | { response: Response };
+
+async function authorizeWorkerRequest(
+  request: Request,
+  env: Env,
+  url: URL,
+  requestId: string,
+): Promise<WorkerAccess> {
+  if (fleetHeadersPresent(request)) return authenticateFleetWorker(request, env, url, requestId);
+  if (!isBearerTokenConfigured(env.WORKER_API_TOKEN)) {
+    return { response: errorResponse(requestId, 503, "AUTHENTICATION_UNAVAILABLE", "Worker API-key authentication is not configured. Contact the service administrator.") };
+  }
+  const validBearer = await hasBearerToken(request, env.WORKER_API_TOKEN, {
     previousToken: env.WORKER_API_TOKEN_PREVIOUS,
     previousTokenExpiresAt: env.WORKER_API_TOKEN_PREVIOUS_EXPIRES_AT,
-  }))) {
-    return errorResponse(requestId, 401, "UNAUTHORIZED", "Worker API key is missing or invalid. Check that you are using the current worker key.");
+  });
+  if (!validBearer) {
+    return { response: errorResponse(requestId, 401, "UNAUTHORIZED", "Worker API key is missing or invalid. Check that you are using the current worker key.") };
   }
+  return authenticateFleetWorker(request, env, url, requestId);
+}
+
+function fleetHeadersPresent(request: Request): boolean {
+  return ["x-fleet-signature", "x-fleet-generation", "x-fleet-time", "x-fleet-nonce"]
+    .some((name) => request.headers.has(name));
+}
+
+async function authenticateFleetWorker(
+  request: Request,
+  env: Env,
+  url: URL,
+  requestId: string,
+): Promise<WorkerAccess> {
+  const identity = await authenticateWorkerFleetRequest(request, env, url, requestId);
+  if ("response" in identity) return { response: identity.response };
+  return identity.mode === "fleet" ? { principal: identity.principal } : {};
+}
+
+async function dispatchWorkerRequest(request: Request, env: Env, url: URL, requestId: string): Promise<Response> {
   const artifactResponse = await handleWorkerArtifacts(request, env, url, requestId);
   if (artifactResponse) return artifactResponse;
   const publicationResponse = await handleWorkerPublication(request, env, url, requestId);

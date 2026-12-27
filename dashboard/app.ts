@@ -25,6 +25,7 @@ import {
 } from "./presentation.js";
 import { buildRunListPath, filterAndSortRuns, type RunSortOrder } from "./run-list.js";
 import { mergeRecentRunList } from "./run-list-state.js";
+import { fleetActionConfirmation, renderFleetNodes, type FleetAction, type FleetNode } from "./fleet.js";
 
 interface OAuthRegistration {
   client_id: string;
@@ -89,6 +90,10 @@ const outcomeOverview = requiredElement<HTMLElement>("#outcome-overview");
 const jevFeedbackOverview = requiredElement<HTMLElement>("#jev-feedback-overview");
 const runIntelligence = requiredElement<HTMLElement>("#run-intelligence");
 const runControls = requiredElement<HTMLElement>("#run-controls");
+const fleetPanel = requiredElement<HTMLElement>("#fleet-panel");
+const fleetNodes = requiredElement<HTMLElement>("#fleet-nodes");
+const fleetStatus = requiredElement<HTMLElement>("#fleet-status");
+const fleetRefreshButton = requiredElement<HTMLButtonElement>("#fleet-refresh");
 const connectButton = requiredElement<HTMLButtonElement>("#connect");
 const accountLabel = requiredElement<HTMLElement>("#account");
 const refreshButton = requiredElement<HTMLButtonElement>("#refresh");
@@ -102,7 +107,9 @@ const oauthKeys = ["state", "verifier", "clientId", "redirectUri"] as const;
 let accessToken: string | null = null;
 let oauthClientId: string | null = null;
 let runRefreshTimer: ReturnType<typeof setInterval> | null = null;
+let fleetRefreshTimer: ReturnType<typeof setInterval> | null = null;
 let isLoadingRuns = false;
+let isLoadingFleet = false;
 let pendingRunReset = false;
 let runsById = new Map<string, DashboardRunSummary>();
 const expandedRunIds = new Set<string>();
@@ -127,6 +134,7 @@ renderAuthUi(connectButton, accountLabel, "signed-out");
 void finishSignIn();
 
 refreshButton.addEventListener("click", () => void loadRuns({ reset: true }));
+fleetRefreshButton.addEventListener("click", () => void loadFleetNodes());
 runSearch.addEventListener("input", renderRuns);
 runSort.addEventListener("change", renderRuns);
 statusFilter.addEventListener("change", () => {
@@ -151,7 +159,7 @@ async function connect() {
         grant_types: ["authorization_code"],
         response_types: ["code"],
         token_endpoint_auth_method: "none",
-        scope: "soyuz:read",
+        scope: "soyuz:read soyuz:fleet:manage",
       }),
     });
     const verifier = randomString(64);
@@ -169,7 +177,7 @@ async function connect() {
     authorize.searchParams.set("code_challenge", challenge);
     authorize.searchParams.set("code_challenge_method", "S256");
     authorize.searchParams.set("state", state);
-    authorize.searchParams.set("scope", "soyuz:read");
+    authorize.searchParams.set("scope", "soyuz:read soyuz:fleet:manage");
     authorize.searchParams.set("resource", `${location.origin}/`);
     location.assign(authorize);
   } catch {
@@ -204,7 +212,9 @@ async function finishSignIn() {
     renderAuthUi(connectButton, accountLabel, "signed-in", identity.githubLogin);
     setDashboardVisible(true);
     await loadRuns({ reset: true });
+    await loadFleetNodes();
     startRunRefresh();
+    startFleetRefresh();
   } catch {
     clearOAuthState();
     if (accessToken && oauthClientId) {
@@ -225,7 +235,11 @@ async function signOut() {
   oauthClientId = null;
   renderAuthUi(connectButton, accountLabel, "signing-out");
   stopRunRefresh();
+  stopFleetRefresh();
+  isLoadingFleet = false;
   runsSection.replaceChildren();
+  fleetNodes.replaceChildren();
+  fleetStatus.textContent = "";
   outcomeOverview.replaceChildren();
   jevFeedbackOverview.replaceChildren();
   runOperationsRenderer.clear();
@@ -251,8 +265,10 @@ function clearLocalSession(message: string, tone: NoticeTone = "info"): void {
   accessToken = null;
   oauthClientId = null;
   isLoadingRuns = false;
+  isLoadingFleet = false;
   pendingRunReset = false;
   stopRunRefresh();
+  stopFleetRefresh();
   runsById = new Map();
   runDetailsById.clear();
   loadingRunDetailsById.clear();
@@ -261,6 +277,8 @@ function clearLocalSession(message: string, tone: NoticeTone = "info"): void {
   expandedRunIds.clear();
   updatedLabel.textContent = "";
   runsSection.replaceChildren();
+  fleetNodes.replaceChildren();
+  fleetStatus.textContent = "";
   outcomeOverview.replaceChildren();
   jevFeedbackOverview.replaceChildren();
   runOperationsRenderer.clear();
@@ -912,6 +930,7 @@ function setDashboardVisible(visible: boolean): void {
   outcomeOverview.hidden = !visible;
   jevFeedbackOverview.hidden = !visible;
   runIntelligence.hidden = !visible;
+  fleetPanel.hidden = !visible;
   runsSection.hidden = !visible;
 }
 
@@ -969,6 +988,99 @@ function stopRunRefresh(): void {
 async function refreshRunsInBackground(): Promise<void> {
   if (!accessToken || document.visibilityState !== "visible") return;
   await loadRuns({ reset: false, quiet: true, refreshFirstPage: true });
+  await loadFleetNodes(true);
+}
+
+async function loadFleetNodes(quiet = false): Promise<void> {
+  const token = accessToken;
+  if (!token || isLoadingFleet) return;
+  isLoadingFleet = true;
+  fleetPanel.setAttribute("aria-busy", "true");
+  if (!quiet) setButtonBusy(fleetRefreshButton, true, "Loading fleet…");
+  try {
+    const result = await apiJson<{ nodes: FleetNode[] }>("/dashboard/api/fleet/nodes");
+    if (token !== accessToken || !Array.isArray(result.nodes)) return;
+    renderFleetNodes(fleetNodes, result.nodes, (action, node, capabilities) => {
+      void applyFleetAction(action, node, capabilities);
+    });
+    fleetStatus.className = "fleet-status";
+    fleetStatus.textContent = `Updated ${new Date().toLocaleTimeString()}. Online, idle, busy, stale, and unknown are based on heartbeat and canonical run state.`;
+  } catch {
+    if (token === accessToken) {
+      fleetStatus.className = "fleet-status fleet-status--warning";
+      fleetStatus.textContent = "Fleet status is unavailable. Refresh to try again.";
+    }
+  } finally {
+    if (token === accessToken) {
+      isLoadingFleet = false;
+      fleetPanel.removeAttribute("aria-busy");
+      setButtonBusy(fleetRefreshButton, false);
+    }
+  }
+}
+
+async function applyFleetAction(action: FleetAction, node: FleetNode, capabilities: string[]): Promise<void> {
+  const token = accessToken;
+  if (!token) return;
+  const expectedFingerprint = expectedFleetFingerprint(action, node);
+  if (!expectedFingerprint) {
+    setFleetWarning("The key fingerprint is unavailable. Refresh the fleet before taking action.");
+    return;
+  }
+  if (!window.confirm(fleetActionConfirmation(action, node, capabilities))) return;
+  fleetStatus.className = "fleet-status";
+  fleetStatus.textContent = `${action[0]!.toUpperCase()}${action.slice(1)} request in progress for ${node.nodeId}.`;
+  await submitFleetAction(token, action, node, capabilities, expectedFingerprint);
+}
+
+function expectedFleetFingerprint(action: FleetAction, node: FleetNode): string | undefined {
+  return action === "rotate" ? node.rotation?.fingerprint : node.fingerprint;
+}
+
+async function submitFleetAction(
+  token: string,
+  action: FleetAction,
+  node: FleetNode,
+  capabilities: string[],
+  expectedFingerprint: string,
+): Promise<void> {
+  try {
+    await apiJson(`/dashboard/api/fleet/nodes/${encodeURIComponent(node.nodeId)}/actions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        action,
+        expectedFingerprint,
+        ...(action === "approve" ? { capacity: 1, capabilities } : {}),
+      }),
+    });
+    if (token !== accessToken) return;
+    await loadFleetNodes(true);
+    fleetStatus.textContent = `${action[0]!.toUpperCase()}${action.slice(1)} recorded for ${node.nodeId}.`;
+  } catch (error) {
+    if (token !== accessToken) return;
+    const code = error instanceof HttpError ? error.code : undefined;
+    setFleetWarning(code
+      ? `The ${action} action was not completed (${code}). Refresh fleet status before retrying.`
+      : `The ${action} action was not completed. Refresh fleet status before retrying.`);
+  }
+}
+
+function setFleetWarning(message: string): void {
+  fleetStatus.className = "fleet-status fleet-status--warning";
+  fleetStatus.textContent = message;
+}
+
+function startFleetRefresh(): void {
+  stopFleetRefresh();
+  fleetRefreshTimer = setInterval(() => {
+    if (document.visibilityState === "visible") void loadFleetNodes(true);
+  }, 30_000);
+}
+
+function stopFleetRefresh(): void {
+  if (fleetRefreshTimer !== null) clearInterval(fleetRefreshTimer);
+  fleetRefreshTimer = null;
 }
 
 function requiredElement<T extends Element>(selector: string): T {

@@ -1,9 +1,42 @@
+export type FleetNodeLifecycleState = "pending" | "paused" | "enabled" | "draining" | "revoked" | "rejected";
+export type FleetNodePresence = "online" | "idle" | "busy" | "stale" | "unknown";
+export type FleetNodeCapability = "task:patch" | "task:inspect";
+
 export interface NodePrincipal {
   readonly nodeId: string;
   readonly generation: number;
-  readonly state: "paused" | "enabled" | "draining" | "revoked";
+  readonly state: Exclude<FleetNodeLifecycleState, "pending" | "rejected">;
   readonly capabilities: readonly string[];
   readonly capacity: number;
+}
+
+export interface FleetNodeStatus {
+  nodeId: string;
+  generation: number;
+  state: FleetNodeLifecycleState;
+  fingerprint: string;
+  capacity: number;
+  capabilities: string[];
+  presence: FleetNodePresence;
+  lastHeartbeatAt: string | null;
+  reportedActive: boolean;
+  activeRunId?: string;
+  softwareVersion?: string;
+  architecture?: string;
+  enrollmentExpiresAt?: string;
+  rotation?: { generation: number; fingerprint: string; expiresAt: string | null };
+}
+
+export type FleetNodeAction =
+  | { action: "approve"; expectedFingerprint: string; capacity: 1; capabilities: FleetNodeCapability[] }
+  | { action: "reject" | "enable" | "drain" | "pause" | "revoke" | "rotate"; expectedFingerprint: string };
+
+export interface FleetEnrollmentProof { publicKey: string }
+
+export interface FleetHeartbeatReport {
+  active: 0 | 1;
+  softwareVersion?: string;
+  architecture?: string;
 }
 const fields = [
   "x-soyuz-worker-id",

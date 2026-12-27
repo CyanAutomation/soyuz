@@ -1,4 +1,5 @@
 export const SOYUZ_READ_SCOPE = "soyuz:read";
+export const SOYUZ_FLEET_MANAGE_SCOPE = "soyuz:fleet:manage";
 
 export interface OAuthProps {
   githubUserId: string;
