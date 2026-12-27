@@ -7,6 +7,11 @@ import { buildRunListPath, isActiveRunStatus } from "../dashboard/run-list.ts";
 import { safeHttpUrlForDisplay } from "../dashboard/ui/safe-url.ts";
 import { mergeRecentRunList } from "../dashboard/run-list-state.ts";
 
+const DASHBOARD_FIXED_RESPONSES: Record<string, unknown> = {
+  "/dashboard/api/analysis/feedback-summary": { profiles: [] },
+  "/dashboard/api/fleet/nodes": { nodes: [] },
+};
+
 vi.mock("../dashboard/a2ui-renderer.js", () => ({
   A2uiDomRenderer: class {
     constructor(
@@ -520,15 +525,18 @@ describe("dashboard application flows", () => {
     const { nodes, requests, intervalCallbacks, documentStub } = await mountDashboard(undefined, {}, true);
 
     expect(flattenText(nodeAt(nodes, "#status-filter"))).toContain("Cancellation requested");
-    expect(intervalCallbacks).toHaveLength(1);
+    expect(intervalCallbacks).toHaveLength(2);
     documentStub.visibilityState = "hidden";
     intervalCallbacks[0]!();
+    intervalCallbacks[1]!();
     await Promise.resolve();
     expect(requests.filter(({ path }) => path === "/dashboard/api/runs?limit=30")).toHaveLength(1);
+    expect(requests.filter(({ path }) => path === "/dashboard/api/fleet/nodes")).toHaveLength(1);
 
     documentStub.visibilityState = "visible";
     intervalCallbacks[0]!();
     await vi.waitFor(() => expect(requests.filter(({ path }) => path === "/dashboard/api/runs?limit=30")).toHaveLength(2));
+    await vi.waitFor(() => expect(requests.filter(({ path }) => path === "/dashboard/api/fleet/nodes")).toHaveLength(2));
     await vi.waitFor(() => expect(nodeAt(nodes, "#runs").children).toHaveLength(2));
 
     nodeAt(nodes, "#run-search").value = "other-project";
@@ -559,6 +567,10 @@ async function mountDashboard(
     ["#run-intelligence", createNode()],
     ["#outcome-overview", createNode()],
     ["#jev-feedback-overview", createNode()],
+    ["#fleet-panel", createNode()],
+    ["#fleet-nodes", createNode()],
+    ["#fleet-status", createNode()],
+    ["#fleet-refresh", createNode("BUTTON")],
     ["#run-controls", createNode()],
     ["#connect", createNode()],
     ["#account", createNode()],
@@ -570,7 +582,7 @@ async function mountDashboard(
     ["#updated", createNode()],
     ["#snackbar", createNode()],
   ]);
-  for (const selector of ["#runs", "#run-intelligence", "#outcome-overview", "#jev-feedback-overview", "#run-controls"]) {
+  for (const selector of ["#runs", "#run-intelligence", "#outcome-overview", "#jev-feedback-overview", "#run-controls", "#fleet-panel"]) {
     nodeAt(nodes, selector).hidden = true;
   }
   const sessionValues = new Map([
@@ -645,7 +657,8 @@ async function mountDashboard(
       byAssessment: { good: 1 }, byReviewerConfidence: { high: 1 }, byGrade: { B: 1 }, averageScore: 87,
       improvementCategories: [], phaseDurations: [],
     });
-    if (path === "/dashboard/api/analysis/feedback-summary") return jsonResponse({ profiles: [] });
+    const fixedResponse = DASHBOARD_FIXED_RESPONSES[path];
+    if (fixedResponse) return jsonResponse(fixedResponse);
     if (path === "/dashboard/api/runs?limit=30") return jsonResponse({ runs: nextRunList ?? recentRuns, nextCursor: "cursor+/1" });
     if (path === `/dashboard/api/runs/${runId}`) return jsonResponse({
       ...run,

@@ -68,7 +68,7 @@ beforeEach(clearDatabase);
 
   it("[OAUTH-03] renders an escaped, non-framable consent page and binds approval to the browser request", async () => {
     const { bindings } = testEnv({ oauth: true });
-    const flow = await beginOAuthConsent(bindings);
+    const flow = await beginOAuthConsent(bindings, ["soyuz:read", "soyuz:fleet:manage"]);
     expect(flow.registration.response.status).toBe(201);
     expect(flow.consent.status).toBe(200);
     expect(flow.consent.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
@@ -78,6 +78,7 @@ beforeEach(clearDatabase);
     expect(flow.html).toContain("Consent &lt;script&gt;alert(1)&lt;/script&gt;");
     expect(flow.html).not.toContain("<script>alert(1)</script>");
     expect(flow.html).toContain("read:user permission");
+    expect(flow.html).toContain("Approve, enable, drain, pause, rotate, and revoke fleet nodes");
     expect(flow.consent.headers.get("set-cookie")).toContain("__Host-oauth-consent");
 
     const oauthInfo = vi.spyOn(console, "info").mockImplementation(() => undefined);

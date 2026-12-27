@@ -279,6 +279,34 @@ describe("signed fleet assignment", () => {
 });
 
 describe("fleet assignment concurrency", () => {
+  it("keeps concurrent claims from two signed node identities fenced to separate runs", async () => {
+    const { bindings, sent } = testEnv();
+    await addNode(bindings, "fleet-node-a");
+    await addNode(bindings, "fleet-node-b");
+    const first = await receiveSubmittedRun(bindings, sent, { ref: "fleet/node-a" });
+    const second = await receiveSubmittedRun(bindings, sent, { ref: "fleet/node-b" });
+    const env = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true", FLEET_GLOBAL_CONCURRENCY_CAP: "2" } as Env;
+    const [requestA, requestB] = await Promise.all([signedClaim("fleet-node-a"), signedClaim("fleet-node-b")]);
+    const [responseA, responseB] = await Promise.all([
+      handleRequest(requestA, env),
+      handleRequest(requestB, env),
+    ]);
+    const assignments = await Promise.all([responseA.json(), responseB.json()]) as any[];
+    const assignmentA = assignments[0].data.assignment;
+    const assignmentB = assignments[1].data.assignment;
+    const owners = await bindings.DB.prepare("SELECT id, worker_id, status FROM runs WHERE id IN (?, ?) ORDER BY id")
+      .bind(first.runId, second.runId).all<{ id: string; worker_id: string; status: string }>();
+
+    expect([responseA.status, responseB.status]).toEqual([200, 200]);
+    expect(new Set([assignmentA.runId, assignmentB.runId])).toEqual(new Set([first.runId, second.runId]));
+    expect(assignmentA.claimCallbackId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(assignmentB.claimCallbackId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(owners.results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ worker_id: "fleet-node-a", status: "claimed" }),
+      expect.objectContaining({ worker_id: "fleet-node-b", status: "claimed" }),
+    ]));
+  });
+
   it("atomically limits one active run per node and one run per global slot under races", async () => {
     const { bindings, sent } = testEnv();
     await addNode(bindings, "fleet-node-a");

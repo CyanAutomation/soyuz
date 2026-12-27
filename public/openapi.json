@@ -4,7 +4,7 @@
     "title": "Soyuz API",
     "version": "1.0.0",
     "summary": "HTTP integration contract for Soyuz",
-    "description": "Soyuz accepts authenticated run requests, stores canonical run state, and exposes run, artifact, publication, and worker lifecycle operations. Successful REST responses use a data/requestId envelope. Errors use an error object containing code, message, and requestId. Run records and associated artifacts are retained for 90 days.",
+    "description": "Soyuz accepts authenticated run requests, stores canonical run state, and exposes run, artifact, publication, and worker lifecycle operations. Successful REST responses use a data/requestId envelope. Errors use an error object containing code, message, and requestId. Run records and associated artifacts are retained for 90 days. Registered Fleet identities must use signed identity and exact claim fencing; their requests cannot fall back to the shared worker bearer token.",
     "contact": {
       "name": "Soyuz support",
       "url": "https://github.com/CyanAutomation/soyuz/issues"
@@ -52,6 +52,10 @@
     {
       "name": "Operations",
       "description": "Run outcome and artifact storage summaries"
+    },
+    {
+      "name": "Fleet",
+      "description": "Signed fleet node lifecycle and allowlisted operator controls"
     }
   ],
   "paths": {
@@ -939,6 +943,112 @@
         }
       }
     },
+    "/v1/worker/fleet/enroll": {
+      "post": {
+        "operationId": "enrollFleetNode",
+        "tags": ["Fleet"],
+        "summary": "Enroll a pending fleet node",
+        "description": "Requires a candidate-key proof signed over this exact request. Pending approval expires after ten minutes. Re-enroll the same exact key with a fresh nonce to restart the bounded window.",
+        "security": [{ "FleetNodeSignature": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/FleetNodeId" },
+          { "$ref": "#/components/parameters/FleetGeneration" },
+          { "$ref": "#/components/parameters/FleetTime" },
+          { "$ref": "#/components/parameters/FleetNonce" },
+          { "$ref": "#/components/parameters/FleetProofIdempotencyKey" }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FleetEnrollmentRequest" } } } },
+        "responses": {
+          "202": { "description": "Pending enrollment persisted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FleetEnrollmentResponse" } } } },
+          "401": { "$ref": "#/components/responses/CommonError" },
+          "409": { "$ref": "#/components/responses/CommonError" },
+          "429": { "$ref": "#/components/responses/CommonError" },
+          "503": { "$ref": "#/components/responses/CommonError" },
+          "default": { "$ref": "#/components/responses/CommonError" }
+        }
+      }
+    },
+    "/v1/worker/fleet/heartbeat": {
+      "post": {
+        "operationId": "reportFleetHeartbeat",
+        "tags": ["Fleet"],
+        "summary": "Report signed fleet node heartbeat",
+        "description": "Records server receipt time and bounded software/architecture hints. Heartbeat cannot approve, enable, resize, or grant capabilities.",
+        "security": [{ "FleetNodeSignature": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/FleetNodeId" },
+          { "$ref": "#/components/parameters/FleetGeneration" },
+          { "$ref": "#/components/parameters/FleetTime" },
+          { "$ref": "#/components/parameters/FleetNonce" }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FleetHeartbeatRequest" } } } },
+        "responses": {
+          "200": { "description": "Heartbeat accepted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FleetHeartbeatResponse" } } } },
+          "401": { "$ref": "#/components/responses/CommonError" },
+          "503": { "$ref": "#/components/responses/CommonError" },
+          "default": { "$ref": "#/components/responses/CommonError" }
+        }
+      }
+    },
+    "/v1/worker/fleet/rotate-request": {
+      "post": {
+        "operationId": "requestFleetKeyRotation",
+        "tags": ["Fleet"],
+        "summary": "Submit proof for the next fleet key generation",
+        "description": "Requires the registered current node identity and a proof signed by the proposed next-generation key. An allowlisted operator must confirm the exact proposed-key fingerprint while the node is paused or draining.",
+        "security": [{ "FleetNodeSignature": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/FleetNodeId" },
+          { "$ref": "#/components/parameters/FleetGeneration" },
+          { "$ref": "#/components/parameters/FleetTime" },
+          { "$ref": "#/components/parameters/FleetNonce" },
+          { "$ref": "#/components/parameters/FleetProofIdempotencyKey" }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FleetEnrollmentRequest" } } } },
+        "responses": {
+          "202": { "description": "Proof-backed rotation is pending exact-key operator approval", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FleetRotationResponse" } } } },
+          "401": { "$ref": "#/components/responses/CommonError" },
+          "409": { "$ref": "#/components/responses/CommonError" },
+          "503": { "$ref": "#/components/responses/CommonError" },
+          "default": { "$ref": "#/components/responses/CommonError" }
+        }
+      }
+    },
+    "/dashboard/api/fleet/nodes": {
+      "get": {
+        "operationId": "listFleetNodes",
+        "tags": ["Fleet"],
+        "summary": "List Fleet node status",
+        "description": "Returns the allowlisted dashboard view with heartbeat-based presence and canonical active-run state. This route does not grant assignment authority.",
+        "security": [{ "DashboardOAuth": ["soyuz:read"] }],
+        "responses": {
+          "200": { "description": "Fleet registry status", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FleetNodeListResponse" } } } },
+          "401": { "$ref": "#/components/responses/CommonError" },
+          "403": { "$ref": "#/components/responses/CommonError" },
+          "503": { "$ref": "#/components/responses/CommonError" },
+          "default": { "$ref": "#/components/responses/CommonError" }
+        }
+      }
+    },
+    "/dashboard/api/fleet/nodes/{nodeId}/actions": {
+      "parameters": [{ "name": "nodeId", "in": "path", "required": true, "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" } }],
+      "post": {
+        "operationId": "operateFleetNode",
+        "tags": ["Fleet"],
+        "summary": "Apply an audited Fleet lifecycle action",
+        "description": "Requires an allowlisted GitHub account with both soyuz:read and soyuz:fleet:manage. Approval starts paused. Every action requires the exact fingerprint shown in the latest Fleet view.",
+        "security": [{ "DashboardOAuth": ["soyuz:read", "soyuz:fleet:manage"] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FleetNodeActionRequest" } } } },
+        "responses": {
+          "200": { "description": "Lifecycle state persisted with an audit record", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FleetNodeActionResponse" } } } },
+          "401": { "$ref": "#/components/responses/CommonError" },
+          "403": { "$ref": "#/components/responses/CommonError" },
+          "409": { "$ref": "#/components/responses/CommonError" },
+          "503": { "$ref": "#/components/responses/CommonError" },
+          "default": { "$ref": "#/components/responses/CommonError" }
+        }
+      }
+    },
     "/v1/worker/assignments/claim": {
       "post": {
         "operationId": "claimFleetAssignment",
@@ -994,7 +1104,12 @@
       "parameters": [
         {
           "$ref": "#/components/parameters/RunId"
-        }
+        },
+        { "$ref": "#/components/parameters/FleetSignedWorkerId" },
+        { "$ref": "#/components/parameters/FleetSignedGeneration" },
+        { "$ref": "#/components/parameters/FleetSignedTime" },
+        { "$ref": "#/components/parameters/FleetSignedNonce" },
+        { "$ref": "#/components/parameters/FleetClaimCallbackId" }
       ],
       "get": {
         "operationId": "getWorkerRun",
@@ -1005,6 +1120,9 @@
         "security": [
           {
             "WorkerBearer": []
+          },
+          {
+            "FleetNodeSignature": []
           }
         ],
         "responses": {
@@ -1079,7 +1197,12 @@
       "parameters": [
         {
           "$ref": "#/components/parameters/RunId"
-        }
+        },
+        { "$ref": "#/components/parameters/FleetSignedWorkerId" },
+        { "$ref": "#/components/parameters/FleetSignedGeneration" },
+        { "$ref": "#/components/parameters/FleetSignedTime" },
+        { "$ref": "#/components/parameters/FleetSignedNonce" },
+        { "$ref": "#/components/parameters/FleetClaimCallbackId" }
       ],
       "post": {
         "operationId": "startWorkerRun",
@@ -1090,6 +1213,9 @@
         "security": [
           {
             "WorkerBearer": []
+          },
+          {
+            "FleetNodeSignature": []
           }
         ],
         "requestBody": {
@@ -1126,7 +1252,12 @@
       "parameters": [
         {
           "$ref": "#/components/parameters/RunId"
-        }
+        },
+        { "$ref": "#/components/parameters/FleetSignedWorkerId" },
+        { "$ref": "#/components/parameters/FleetSignedGeneration" },
+        { "$ref": "#/components/parameters/FleetSignedTime" },
+        { "$ref": "#/components/parameters/FleetSignedNonce" },
+        { "$ref": "#/components/parameters/FleetClaimCallbackId" }
       ],
       "post": {
         "operationId": "appendWorkerRunEvent",
@@ -1138,6 +1269,9 @@
         "security": [
           {
             "WorkerBearer": []
+          },
+          {
+            "FleetNodeSignature": []
           }
         ],
         "requestBody": {
@@ -1184,7 +1318,12 @@
       "parameters": [
         {
           "$ref": "#/components/parameters/RunId"
-        }
+        },
+        { "$ref": "#/components/parameters/FleetSignedWorkerId" },
+        { "$ref": "#/components/parameters/FleetSignedGeneration" },
+        { "$ref": "#/components/parameters/FleetSignedTime" },
+        { "$ref": "#/components/parameters/FleetSignedNonce" },
+        { "$ref": "#/components/parameters/FleetClaimCallbackId" }
       ],
       "post": {
         "operationId": "completeWorkerRun",
@@ -1195,6 +1334,9 @@
         "security": [
           {
             "WorkerBearer": []
+          },
+          {
+            "FleetNodeSignature": []
           }
         ],
         "requestBody": {
@@ -1231,7 +1373,12 @@
       "parameters": [
         {
           "$ref": "#/components/parameters/RunId"
-        }
+        },
+        { "$ref": "#/components/parameters/FleetSignedWorkerId" },
+        { "$ref": "#/components/parameters/FleetSignedGeneration" },
+        { "$ref": "#/components/parameters/FleetSignedTime" },
+        { "$ref": "#/components/parameters/FleetSignedNonce" },
+        { "$ref": "#/components/parameters/FleetClaimCallbackId" }
       ],
       "post": {
         "operationId": "failWorkerRun",
@@ -1243,6 +1390,9 @@
         "security": [
           {
             "WorkerBearer": []
+          },
+          {
+            "FleetNodeSignature": []
           }
         ],
         "requestBody": {
@@ -1279,7 +1429,12 @@
       "parameters": [
         {
           "$ref": "#/components/parameters/RunId"
-        }
+        },
+        { "$ref": "#/components/parameters/FleetSignedWorkerId" },
+        { "$ref": "#/components/parameters/FleetSignedGeneration" },
+        { "$ref": "#/components/parameters/FleetSignedTime" },
+        { "$ref": "#/components/parameters/FleetSignedNonce" },
+        { "$ref": "#/components/parameters/FleetClaimCallbackId" }
       ],
       "post": {
         "operationId": "confirmWorkerCancellation",
@@ -1291,6 +1446,9 @@
         "security": [
           {
             "WorkerBearer": []
+          },
+          {
+            "FleetNodeSignature": []
           }
         ],
         "requestBody": {
@@ -1328,6 +1486,9 @@
         {
           "$ref": "#/components/parameters/RunId"
         },
+        { "$ref": "#/components/parameters/FleetSignedGeneration" },
+        { "$ref": "#/components/parameters/FleetSignedTime" },
+        { "$ref": "#/components/parameters/FleetSignedNonce" },
         {
           "$ref": "#/components/parameters/ArtifactId"
         }
@@ -1343,6 +1504,9 @@
         "security": [
           {
             "WorkerBearer": []
+          },
+          {
+            "FleetNodeSignature": []
           }
         ],
         "parameters": [
@@ -1476,6 +1640,9 @@
         {
           "$ref": "#/components/parameters/RunId"
         },
+        { "$ref": "#/components/parameters/FleetSignedGeneration" },
+        { "$ref": "#/components/parameters/FleetSignedTime" },
+        { "$ref": "#/components/parameters/FleetSignedNonce" },
         {
           "$ref": "#/components/parameters/ArtifactId",
           "description": "UUIDv7 artifact identifier from the publication manifest."
@@ -1492,6 +1659,9 @@
         "security": [
           {
             "WorkerBearer": []
+          },
+          {
+            "FleetNodeSignature": []
           }
         ],
         "parameters": [
@@ -1568,7 +1738,10 @@
       "parameters": [
         {
           "$ref": "#/components/parameters/RunId"
-        }
+        },
+        { "$ref": "#/components/parameters/FleetSignedGeneration" },
+        { "$ref": "#/components/parameters/FleetSignedTime" },
+        { "$ref": "#/components/parameters/FleetSignedNonce" }
       ],
       "post": {
         "operationId": "registerPublicationIntent",
@@ -1581,6 +1754,9 @@
         "security": [
           {
             "WorkerBearer": []
+          },
+          {
+            "FleetNodeSignature": []
           }
         ],
         "parameters": [
@@ -1664,6 +1840,20 @@
         "bearerFormat": "API token",
         "description": "Worker API token sent as Authorization: Bearer <WORKER_API_TOKEN>. Keep it distinct from client credentials."
       },
+      "DashboardOAuth": {
+        "type": "oauth2",
+        "description": "Allowlisted Soyuz dashboard account. Fleet writes require soyuz:fleet:manage in addition to soyuz:read.",
+        "flows": {
+          "authorizationCode": {
+            "authorizationUrl": "/oauth/authorize",
+            "tokenUrl": "/oauth/token",
+            "scopes": {
+              "soyuz:read": "View Soyuz dashboard data",
+              "soyuz:fleet:manage": "Manage registered fleet nodes"
+            }
+          }
+        }
+      },
       "FleetNodeSignature": {
         "type": "apiKey",
         "in": "header",
@@ -1726,6 +1916,48 @@
         "in": "header",
         "required": true,
         "description": "Random 128-bit nonce encoded as lowercase hex. Replays are rejected after durable reservation.",
+        "schema": { "type": "string", "pattern": "^[a-f0-9]{32}$" }
+      },
+      "FleetProofIdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "required": true,
+        "description": "UUID included in the signature frame for enrollment and key-rotation proof requests.",
+        "schema": { "type": "string", "format": "uuid" }
+      },
+      "FleetClaimCallbackId": {
+        "name": "X-Soyuz-Claim-Callback-Id",
+        "in": "header",
+        "required": false,
+        "description": "Required for fleet-signed run requests; exact current run.claimed event ID used as the claim fence. Absent means empty in the signature frame for routes without a run claim.",
+        "schema": { "type": "string", "format": "uuid" }
+      },
+      "FleetSignedWorkerId": {
+        "name": "X-Soyuz-Worker-Id",
+        "in": "header",
+        "required": false,
+        "description": "Required when authenticating this request with FleetNodeSignature.",
+        "schema": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }
+      },
+      "FleetSignedGeneration": {
+        "name": "X-Fleet-Generation",
+        "in": "header",
+        "required": false,
+        "description": "Required when authenticating this request with FleetNodeSignature.",
+        "schema": { "type": "string", "pattern": "^[1-9][0-9]{0,8}$" }
+      },
+      "FleetSignedTime": {
+        "name": "X-Fleet-Time",
+        "in": "header",
+        "required": false,
+        "description": "Required when authenticating this request with FleetNodeSignature; Unix milliseconds within five minutes of Soyuz time.",
+        "schema": { "type": "string", "pattern": "^[0-9]{13}$" }
+      },
+      "FleetSignedNonce": {
+        "name": "X-Fleet-Nonce",
+        "in": "header",
+        "required": false,
+        "description": "Required when authenticating this request with FleetNodeSignature; random 128-bit lowercase hex and unique per HTTP attempt.",
         "schema": { "type": "string", "pattern": "^[a-f0-9]{32}$" }
       }
     },
@@ -3945,6 +4177,125 @@
             }
           }
         }
+      },
+      "FleetEnrollmentRequest": {
+        "type": "object",
+        "required": ["publicKey"],
+        "additionalProperties": false,
+        "properties": { "publicKey": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Lowercase raw Ed25519 public key." } }
+      },
+      "FleetHeartbeatRequest": {
+        "type": "object",
+        "required": ["active"],
+        "additionalProperties": false,
+        "properties": {
+          "active": { "type": "integer", "enum": [0, 1] },
+          "softwareVersion": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9._+-]+$" },
+          "architecture": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9._+-]+$" }
+        }
+      },
+      "FleetEnrollmentResult": {
+        "type": "object",
+        "required": ["nodeId", "generation", "state", "fingerprint", "expiresAt"],
+        "properties": {
+          "nodeId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "generation": { "type": "integer", "minimum": 1 },
+          "state": { "type": "string", "const": "pending" },
+          "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "expiresAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "FleetHeartbeatResult": {
+        "type": "object",
+        "required": ["accepted", "recorded", "state", "lastHeartbeatAt"],
+        "properties": {
+          "accepted": { "type": "boolean" },
+          "recorded": { "type": "boolean" },
+          "state": { "type": "string", "enum": ["paused", "enabled", "draining"], "description": "Current state returned by the heartbeat update or generation-guarded throttled read." },
+          "lastHeartbeatAt": { "type": ["string", "null"], "format": "date-time" }
+        }
+      },
+      "FleetRotationResult": {
+        "type": "object",
+        "required": ["nodeId", "generation", "state", "fingerprint", "expiresAt"],
+        "properties": {
+          "nodeId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "generation": { "type": "integer", "minimum": 2 },
+          "state": { "type": "string", "const": "pending_rotation" },
+          "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "expiresAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "FleetEnrollmentResponse": {
+        "type": "object", "required": ["data", "requestId"],
+        "properties": { "requestId": { "type": "string", "format": "uuid" }, "data": { "$ref": "#/components/schemas/FleetEnrollmentResult" } }
+      },
+      "FleetHeartbeatResponse": {
+        "type": "object", "required": ["data", "requestId"],
+        "properties": { "requestId": { "type": "string", "format": "uuid" }, "data": { "$ref": "#/components/schemas/FleetHeartbeatResult" } }
+      },
+      "FleetRotationResponse": {
+        "type": "object", "required": ["data", "requestId"],
+        "properties": { "requestId": { "type": "string", "format": "uuid" }, "data": { "$ref": "#/components/schemas/FleetRotationResult" } }
+      },
+      "FleetNodePresence": { "type": "string", "enum": ["online", "idle", "busy", "stale", "unknown"] },
+      "FleetNodeStatus": {
+        "type": "object",
+        "required": ["nodeId", "generation", "state", "fingerprint", "capacity", "capabilities", "presence", "lastHeartbeatAt", "reportedActive"],
+        "properties": {
+          "nodeId": { "type": "string" },
+          "generation": { "type": "integer" },
+          "state": { "type": "string", "enum": ["pending", "paused", "enabled", "draining", "revoked", "rejected"] },
+          "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "capacity": { "type": "integer", "minimum": 0, "maximum": 64 },
+          "capabilities": { "type": "array", "items": { "type": "string" } },
+          "presence": { "$ref": "#/components/schemas/FleetNodePresence" },
+          "lastHeartbeatAt": { "type": ["string", "null"], "format": "date-time" },
+          "reportedActive": { "type": "boolean" },
+          "activeRunId": { "type": "string", "format": "uuid" },
+          "softwareVersion": { "type": "string" },
+          "architecture": { "type": "string" },
+          "enrollmentExpiresAt": { "type": "string", "format": "date-time" },
+          "rotation": { "type": "object", "required": ["generation", "fingerprint", "expiresAt"], "properties": {
+            "generation": { "type": "integer" },
+            "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "expiresAt": { "type": ["string", "null"], "format": "date-time" }
+          } }
+        }
+      },
+      "FleetNodeListResult": {
+        "type": "object", "required": ["nodes", "heartbeatStaleAfterSeconds"],
+        "properties": {
+          "nodes": { "type": "array", "items": { "$ref": "#/components/schemas/FleetNodeStatus" } },
+          "heartbeatStaleAfterSeconds": { "type": "integer", "const": 120 }
+        }
+      },
+      "FleetNodeListResponse": {
+        "type": "object", "required": ["data", "requestId"],
+        "properties": { "requestId": { "type": "string", "format": "uuid" }, "data": { "$ref": "#/components/schemas/FleetNodeListResult" } }
+      },
+      "FleetNodeActionRequest": {
+        "oneOf": [
+          { "type": "object", "required": ["action", "expectedFingerprint", "capacity", "capabilities"], "additionalProperties": false,
+            "properties": { "action": { "type": "string", "const": "approve" }, "expectedFingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" }, "capacity": { "type": "integer", "const": 1 }, "capabilities": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "type": "string", "enum": ["task:patch", "task:inspect"] } } } },
+          { "type": "object", "required": ["action", "expectedFingerprint"], "additionalProperties": false,
+            "properties": { "action": { "type": "string", "enum": ["reject", "enable", "drain", "pause", "revoke", "rotate"] }, "expectedFingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" } } }
+        ],
+        "description": "Every action confirms the complete current or pending-rotation key fingerprint."
+      },
+      "FleetNodeActionResult": {
+        "type": "object", "required": ["nodeId", "generation", "state", "fingerprint", "capacity", "capabilities"],
+        "properties": {
+          "nodeId": { "type": "string" }, "generation": { "type": "integer" },
+          "state": { "type": "string", "enum": ["paused", "enabled", "draining", "revoked", "rejected"] },
+          "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "capacity": { "type": "integer" },
+          "capabilities": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "FleetNodeActionResponse": {
+        "type": "object", "required": ["data", "requestId"],
+        "properties": { "requestId": { "type": "string", "format": "uuid" }, "data": { "$ref": "#/components/schemas/FleetNodeActionResult" } }
       },
       "WorkerStartedRequest": {
         "type": "object",

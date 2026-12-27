@@ -1,6 +1,6 @@
 export type OpenApiMethod = "get" | "post" | "put" | "patch" | "delete";
 
-export interface OpenApiTag {
+interface OpenApiTag {
   name: string;
   description?: string;
 }
@@ -30,6 +30,7 @@ export interface OpenApiMediaType {
 }
 
 export interface OpenApiParameter {
+  $ref?: string;
   name: string;
   in: string;
   required?: boolean;
@@ -37,7 +38,7 @@ export interface OpenApiParameter {
   schema?: OpenApiSchema;
 }
 
-export interface OpenApiRequestBody {
+interface OpenApiRequestBody {
   description?: string;
   required?: boolean;
   content?: Record<string, OpenApiMediaType>;
@@ -46,6 +47,20 @@ export interface OpenApiRequestBody {
 export interface OpenApiResponse {
   description: string;
   content?: Record<string, OpenApiMediaType>;
+}
+
+interface OpenApiSecurityScheme {
+  description?: string;
+  type?: string;
+  scheme?: string;
+  flows?: {
+    authorizationCode?: {
+      authorizationUrl: string;
+      tokenUrl: string;
+      scopes: Record<string, string>;
+    };
+    [flow: string]: unknown;
+  };
 }
 
 export interface OpenApiOperation {
@@ -81,7 +96,7 @@ export interface OpenApiDocument {
   paths: Record<string, OpenApiPathItem>;
   components?: {
     schemas?: Record<string, OpenApiSchema>;
-    securitySchemes?: Record<string, { description?: string; type?: string; scheme?: string }>;
+    securitySchemes?: Record<string, OpenApiSecurityScheme>;
     responses?: Record<string, OpenApiResponse>;
   };
 }

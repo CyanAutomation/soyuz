@@ -1,11 +1,14 @@
 import type { Env } from "../env";
 import { MAXIMUM_RETENTION_DAYS } from "../persistence/retention-policy";
 import { recordArtifactReconciliationMetric } from "./artifact-reconciliation";
+import { sha256Hex } from "../lib/sha256";
 
 const RUN_EXPIRY_BATCH_SIZE = 30;
 const ARTIFACT_DELETION_BATCH_SIZE = 100;
 const ARTIFACT_DELETION_BATCHES_PER_SWEEP = 10;
 const FLEET_AUDIT_EXPIRY_BATCH_SIZE = 100;
+const FLEET_CREDENTIAL_EXPIRY_BATCH_SIZE = 100;
+const FLEET_PENDING_EXPIRY_BATCH_SIZE = 50;
 const FLEET_AUDIT_RETENTION_MS = MAXIMUM_RETENTION_DAYS * 24 * 60 * 60 * 1_000;
 
 /** Prune only expired audit rows, with a bounded D1 batch and no public deletion route. */
@@ -23,6 +26,49 @@ export async function purgeExpiredFleetAudit(env: Env, at = new Date()): Promise
     )
   `).bind(cutoff, FLEET_AUDIT_EXPIRY_BATCH_SIZE).run();
   return Number(result.meta?.changes ?? 0);
+}
+
+/** Expire replay proofs and pending node credentials in bounded batches. */
+export async function purgeExpiredFleetCredentials(env: Env, at = new Date()): Promise<{
+  nonces: number;
+  rotations: number;
+  pendingEnrollments: number;
+}> {
+  const now = at.getTime();
+  if (!Number.isFinite(now)) throw new TypeError("fleet credential retention time must be valid");
+  const expiredPending = await env.DB.prepare(`SELECT node_id, generation, public_key FROM fleet_nodes
+    WHERE state = 'pending' AND enrollment_expires_at <= ?
+    ORDER BY enrollment_expires_at ASC, node_id ASC LIMIT ?`)
+    .bind(now, FLEET_PENDING_EXPIRY_BATCH_SIZE).all<{ node_id: string; generation: number; public_key: string }>();
+  const statements: D1PreparedStatement[] = [];
+  for (const node of expiredPending.results ?? []) {
+    const keyBytes = new Uint8Array(node.public_key.match(/.{2}/g)?.map((pair) => Number.parseInt(pair, 16)) ?? []);
+    const keyFingerprint = await sha256Hex(keyBytes);
+    statements.push(env.DB.prepare(`UPDATE fleet_nodes SET state = 'rejected', enrollment_expires_at = NULL, updated_at = ?
+      WHERE node_id = ? AND generation = ? AND public_key = ? AND state = 'pending' AND enrollment_expires_at <= ?`)
+      .bind(now, node.node_id, node.generation, node.public_key, now));
+    statements.push(env.DB.prepare(`INSERT INTO fleet_audit(
+        audit_id,node_id,generation,action,actor,key_fingerprint,occurred_at,details_json
+      ) SELECT ?, ?, ?, 'reject', 'system:enrollment-expiry', ?, ?, ? WHERE changes() = 1`)
+      .bind(crypto.randomUUID(), node.node_id, node.generation, keyFingerprint, now,
+        JSON.stringify({ reason: "enrollment_expired", fingerprint: keyFingerprint })));
+  }
+  const pendingResults = statements.length ? await env.DB.batch(statements) : [];
+  const pendingEnrollments = pendingResults.reduce((count, result, index) =>
+    index % 2 === 0 ? count + Number(result.meta?.changes ?? 0) : count, 0);
+  const [nonceResult, rotationResult] = await Promise.all([
+    env.DB.prepare(`DELETE FROM fleet_nonces WHERE rowid IN (
+      SELECT rowid FROM fleet_nonces WHERE expires_at < ? ORDER BY expires_at ASC, node_id ASC LIMIT ?
+    )`).bind(now, FLEET_CREDENTIAL_EXPIRY_BATCH_SIZE).run(),
+    env.DB.prepare(`DELETE FROM fleet_rotation_requests WHERE node_id IN (
+      SELECT node_id FROM fleet_rotation_requests WHERE expires_at <= ? ORDER BY expires_at ASC, node_id ASC LIMIT ?
+    )`).bind(now, FLEET_CREDENTIAL_EXPIRY_BATCH_SIZE).run(),
+  ]);
+  return {
+    nonces: Number(nonceResult.meta?.changes ?? 0),
+    rotations: Number(rotationResult.meta?.changes ?? 0),
+    pendingEnrollments,
+  };
 }
 
 /** Delete canonical runs only after their creation-anchored 90-day deadline. */
@@ -57,11 +103,13 @@ export async function purgeOldRuns(env: Env, at = new Date()): Promise<number> {
   }
 
   const deletion = await purgeQueuedArtifactObjects(env, cutoff);
+  const expiredFleetCredentials = await purgeExpiredFleetCredentials(env, at);
   const expiredFleetAudit = await purgeExpiredFleetAudit(env, at);
   console.info({
     event: "soyuz.retention.sweep",
     expiredRuns: deleted,
     expiredFleetAudit,
+    expiredFleetCredentials,
     newlyQueuedObjects: queued,
     deletedObjects: deletion.deleted,
     failedBatches: deletion.failedBatches,
