@@ -753,7 +753,8 @@ export async function listStaleQueuedRuns(db: D1Database, olderThan: string, lim
 
 export async function listExpiredClaims(db: D1Database, at: string, limit: number): Promise<RunRow[]> {
   const rows = await db.prepare(`
-    SELECT * FROM runs WHERE expires_at > ? AND status = 'claimed' AND claim_expires_at <= ?
+    SELECT * FROM runs WHERE expires_at > ? AND status = 'claimed'
+      AND started_at IS NULL AND claim_expires_at <= ?
     ORDER BY claim_expires_at ASC LIMIT ?
   `).bind(at, at, limit).all<RunRow>();
   return rows.results;
@@ -797,6 +798,49 @@ export async function reserveQueuedRunRecovery(db: D1Database, run: RunRow, atte
       run.id,
       attemptedAt,
       attemptedAt,
+    ),
+  ]);
+  return Number(results[0]?.meta?.changes ?? 0) === 1;
+}
+
+/** Reserve a single native-Queue retention recovery only when no durable delivery receipt exists. */
+export async function reserveNativeQueuedRunRecovery(db: D1Database, run: RunRow, attemptedAt: string): Promise<boolean> {
+  const eventId = "system:queue-recovery:native-v1";
+  const results = await db.batch([
+    db.prepare(`
+      UPDATE runs SET updated_at = ?
+      WHERE id = ? AND expires_at > ? AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        AND status = 'queued' AND worker_id IS NULL AND started_at IS NULL AND claim_expires_at IS NULL
+        AND updated_at = ?
+        AND NOT EXISTS (SELECT 1 FROM run_intake_receipts receipt
+          WHERE receipt.run_id = runs.id AND receipt.request_hash = runs.request_hash)
+        AND NOT EXISTS (SELECT 1 FROM run_events event
+          WHERE event.run_id = runs.id AND event.event_id = ?)
+    `).bind(attemptedAt, run.id, attemptedAt, run.updated_at, eventId),
+    db.prepare(`
+      INSERT INTO run_events (
+        run_id, contract_version, event_id, type, worker_id, stage, step,
+        occurred_at, recorded_at, payload_json
+      )
+      SELECT ?, ?, ?, 'run.queue_recovery_attempted', NULL, NULL, NULL, ?, ?, ?
+      WHERE changes() = 1
+        AND EXISTS (SELECT 1 FROM runs WHERE id = ? AND status = 'queued'
+          AND worker_id IS NULL AND started_at IS NULL AND claim_expires_at IS NULL
+          AND updated_at = ? AND expires_at > ?)
+        AND NOT EXISTS (SELECT 1 FROM run_intake_receipts receipt
+          WHERE receipt.run_id = ?)
+      ON CONFLICT(run_id, event_id) DO NOTHING
+    `).bind(
+      run.id,
+      CONTRACT_VERSION,
+      eventId,
+      attemptedAt,
+      attemptedAt,
+      stableStringify({ queue: "soyuz-runs", reason: "native_queue_retention", attempt: "once" }),
+      run.id,
+      attemptedAt,
+      attemptedAt,
+      run.id,
     ),
   ]);
   return Number(results[0]?.meta?.changes ?? 0) === 1;

@@ -1,5 +1,5 @@
 import { CONTRACT_VERSION, type QueuedRun } from "../contracts/queue-message";
-import { calculateStaleDurationMs, listExpiredClaims, listStaleAdmissions, listStaleQueuedRuns, listStaleRunningRuns, markRunSuspectedStalled, parseRequest, reserveAdmissionRetry, reserveQueuedRunRecovery, RunEventLimitError, RunTransitionError, transitionRun } from "../db/runs";
+import { calculateStaleDurationMs, listExpiredClaims, listStaleAdmissions, listStaleQueuedRuns, listStaleRunningRuns, markRunSuspectedStalled, parseRequest, reserveAdmissionRetry, reserveNativeQueuedRunRecovery, reserveQueuedRunRecovery, RunEventLimitError, RunTransitionError, transitionRun } from "../db/runs";
 import type { Env } from "../env";
 
 const RETRY_AFTER_MS = 60_000;
@@ -7,6 +7,7 @@ const MAX_ADMISSION_ATTEMPTS = 5;
 const RECONCILE_BATCH_SIZE = 50;
 const MAX_QUEUE_MESSAGE_BYTES = 96 * 1024;
 const QUEUED_RUN_RECOVERY_AFTER_MS = 12 * 60 * 60_000;
+const DEFAULT_NATIVE_QUEUE_RETENTION_MS = (24 * 60 * 60 * 1_000) + 60_000;
 const STALE_RUNNING_HEARTBEAT_MS = 5 * 60_000;
 
 export async function reconcileAdmissions(env: Env, at = new Date()): Promise<void> {
@@ -16,8 +17,21 @@ export async function reconcileAdmissions(env: Env, at = new Date()): Promise<vo
   await reconcileExpiredClaims(env, now, cutoff);
   await retryStaleAdmissions(env, now, cutoff);
 
-  const staleQueuedCutoff = new Date(at.getTime() - QUEUED_RUN_RECOVERY_AFTER_MS).toISOString();
-  await recoverStaleQueuedRuns(env, now, staleQueuedCutoff);
+  if (env.FLEET_ASSIGNMENTS_ENABLED === "true") {
+    const retentionMs = nativeQueueRetentionMs(env.FLEET_QUEUE_RETENTION_SECONDS);
+    await recoverNativeQueuedRuns(env, now, new Date(at.getTime() - retentionMs).toISOString());
+  } else {
+    const staleQueuedCutoff = new Date(at.getTime() - QUEUED_RUN_RECOVERY_AFTER_MS).toISOString();
+    await recoverStaleQueuedRuns(env, now, staleQueuedCutoff);
+  }
+}
+
+function nativeQueueRetentionMs(value: string | undefined): number {
+  if (!value) return DEFAULT_NATIVE_QUEUE_RETENTION_MS;
+  if (!/^\d{2,7}$/.test(value)) return DEFAULT_NATIVE_QUEUE_RETENTION_MS;
+  const seconds = Number(value);
+  if (seconds < 60 || seconds > 14 * 24 * 60 * 60) return DEFAULT_NATIVE_QUEUE_RETENTION_MS;
+  return (seconds * 1_000) + 60_000;
 }
 
 async function reconcileExpiredClaims(env: Env, now: string, cutoff: string): Promise<void> {
@@ -157,6 +171,24 @@ async function recoverStaleQueuedRuns(env: Env, now: string, staleQueuedCutoff: 
         runId: row.id,
         errorClass: error instanceof Error ? error.name : "Error",
         retryAfterMs: QUEUED_RUN_RECOVERY_AFTER_MS,
+      }));
+    }
+  }
+}
+
+async function recoverNativeQueuedRuns(env: Env, now: string, staleQueuedCutoff: string): Promise<void> {
+  const staleQueued = await listStaleQueuedRuns(env.DB, staleQueuedCutoff, RECONCILE_BATCH_SIZE);
+  for (const row of staleQueued) {
+    if (!(await reserveNativeQueuedRunRecovery(env.DB, row, now))) continue;
+    try {
+      await publishQueuedRun(env, queuedRunMessage(row));
+    } catch (error) {
+      console.warn(JSON.stringify({
+        event: "soyuz_native_queue_recovery_held",
+        reasonCode: "QUEUE_PUBLISH_UNCERTAIN",
+        runId: row.id,
+        errorClass: error instanceof Error ? error.name : "Error",
+        action: "operator_reconciliation_required_no_automatic_reenqueue",
       }));
     }
   }

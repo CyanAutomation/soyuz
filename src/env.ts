@@ -5,6 +5,12 @@ export interface Env {
   RUN_QUEUE: Queue;
   /** Optional event label for a non-production queue adapter; defaults to soyuz-runs. */
   RUN_QUEUE_NAME?: string;
+  /** Assignment is deliberately off until an isolated fleet cutover is approved. */
+  FLEET_ASSIGNMENTS_ENABLED?: string;
+  /** Maximum active run claims across the fleet; defaults to two. */
+  FLEET_GLOBAL_CONCURRENCY_CAP?: string;
+  /** Queue retention used by safe stale-delivery recovery; defaults to the Free-plan 24 hours. */
+  FLEET_QUEUE_RETENTION_SECONDS?: string;
   OAUTH_REGISTRATION_LIMITER: RateLimit;
   JEV_DECISION_LIMITER: RateLimit;
   SENKU: Fetcher;

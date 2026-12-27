@@ -301,6 +301,49 @@ beforeEach(clearDatabase);
     expect(stored?.claim_expires_at).toBeNull();
   });
 
+  it("does not release an expired claim if canonical state says the run already started", async () => {
+    const { bindings, sent } = testEnv();
+    const now = new Date();
+    const old = new Date(now.getTime() - 5 * 60_000).toISOString();
+    const id = "00000000-0000-4000-8000-000000000118";
+    const request = {
+      repoUrl: "https://github.com/example/project",
+      ref: "main",
+      taskPrompt: "Keep a started run fenced when its old claim expires.",
+      taskMode: "patch" as const,
+      publishMode: "none" as const,
+    };
+    await insertRun(bindings.DB, {
+      id,
+      request,
+      requestHash: "test-fingerprint-started-claim",
+      idempotencyKey: null,
+      correlationId: "00000000-0000-4000-8000-000000000119",
+      requestId: "00000000-0000-4000-8000-000000000120",
+      createdAt: old,
+    });
+    await transitionRun(bindings.DB, id, "queued", { queued_at: old }, {
+      eventId: "system:admission:queued:started-claim",
+      type: "run.queued",
+      occurredAt: old,
+      recordedAt: old,
+      payload: { queue: "soyuz-runs" },
+    });
+    await claimRun(bindings, id, "docker-host-started", "00000000-0000-4000-8000-000000000121");
+    await bindings.DB.prepare("UPDATE runs SET claim_expires_at = ?, started_at = ? WHERE id = ?")
+      .bind(old, old, id).run();
+
+    await reconcileAdmissions(bindings, now);
+
+    expect(sent).toHaveLength(0);
+    expect(await getRun(bindings.DB, id)).toMatchObject({
+      status: "claimed",
+      worker_id: "docker-host-started",
+      claim_expires_at: old,
+      started_at: old,
+    });
+  });
+
   it("[WORKER-CLAIM-RECOVERY-02] records a terminal failure when the run event limit blocks claim expiry", async () => {
     const { bindings, sent } = testEnv();
     const now = new Date();

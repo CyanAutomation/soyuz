@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "soyuz-fleet-intake-local",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-02",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "vars": {
+    "SOYUZ_ENVIRONMENT": "development",
+    "RUN_QUEUE_NAME": "soyuz-runs-fleet-local",
+    "FLEET_ASSIGNMENTS_ENABLED": "true",
+    "FLEET_GLOBAL_CONCURRENCY_CAP": "2",
+    "FLEET_QUEUE_RETENTION_SECONDS": "86400"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "soyuz-runs-fleet-local",
+      "database_id": "00000000000000000000000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "queues": {
+    "producers": [
+      { "binding": "RUN_QUEUE", "queue": "soyuz-runs-fleet-local" }
+    ],
+    "consumers": [
+      {
+        "queue": "soyuz-runs-fleet-local",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 5,
+        "retry_delay": 5,
+        "dead_letter_queue": "soyuz-runs-fleet-local-dlq"
+      }
+    ]
+  }
+}
