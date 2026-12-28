@@ -5,6 +5,7 @@ import test from "node:test";
 const ci = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
 const codeql = await readFile(new URL("../.github/workflows/codeql.yml", import.meta.url), "utf8");
 const scorecard = await readFile(new URL("../.github/workflows/scorecard.yml", import.meta.url), "utf8");
+const fallow = await readFile(new URL("../.github/workflows/fallow-advisory.yml", import.meta.url), "utf8");
 const deploymentDocs = await readFile(new URL("../docs/DEPLOYMENT.md", import.meta.url), "utf8");
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -80,6 +81,24 @@ test("the attested Worker archive includes a CycloneDX SBOM", () => {
 
   const attest = jobBlock(ci, "attest");
   assert.match(attest, /subject-path:\s*soyuz-worker-\$\{\{ github\.sha \}\}\.tar\.gz/);
+});
+
+test("Fallow audits the exact PR head against one verified merge base and retains raw evidence", () => {
+  const audit = jobBlock(fallow, "audit");
+  assert.match(fallow, /^  pull_request:\s*$/m);
+  assert.match(fallow, /permissions:\s*\n\s+contents:\s*read/);
+  assert.match(audit, /ref:\s*\$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
+  assert.match(audit, /fetch-depth:\s*0/);
+  assert.match(audit, /npm ci --ignore-scripts/);
+  for (const field of ["base.sha", "head.sha", "base.repo.full_name", "head.repo.full_name", "base.ref", "head.ref"]) {
+    assert.match(audit, new RegExp(`PR_[A-Z_]+:\\s*\\$\\{\\{ github\\.event\\.pull_request\\.${field.replaceAll(".", "\\.")} \\}\\}`));
+  }
+  assert.match(audit, /node scripts\/fallow-pr-context\.mjs/);
+  assert.match(audit, /scripts\/fallow-ci-report\.mjs[\s\S]*\$context/);
+  assert.match(audit, /npm run --silent health:changed -- --base "\$base" --gate new-only --format json/);
+  assert.match(audit, /name: fallow-raw-audit-\$\{\{ github\.run_attempt \}\}/);
+  assert.match(audit, /retention-days:\s*7/);
+  assert.match(audit, /if-no-files-found:\s*error/);
 });
 
 test("the deploy artifact is attested after main validation and verified before extraction", () => {
