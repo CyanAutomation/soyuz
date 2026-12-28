@@ -187,39 +187,64 @@ function formatLocation({ path, line }) {
   return '`' + path + (line === null ? '' : ':' + line) + '`';
 }
 
+function findingDetails(finding) {
+  return record(finding?.details) ? finding.details : {};
+}
+
+function findingAttribution(finding, details) {
+  const attribution = details.attribution ?? finding?.attribution;
+  if (attribution === 'worsened') return 'worsened';
+  if (finding?.introduced === true || details.introduced === true || attribution === 'introduced') return 'introduced';
+  return null;
+}
+
+function findingPath(finding, details) {
+  return finding?.location?.path ?? details.path;
+}
+
+function findingLine(finding, details) {
+  return finding?.location?.line ?? details.line;
+}
+
 function* complexityIdentities(report) {
-  for (const finding of list(report.complexity?.findings)) {
-    if (finding?.introduced === true || finding?.attribution === 'worsened') {
-      yield {
-        kind: 'complexity',
-        attribution: finding.attribution === 'worsened' ? 'worsened' : 'introduced',
-        name: displayIdentifier(finding.name),
-        ...location(finding.path, finding.line),
-      };
-    }
+  for (const finding of list(report.health?.findings)) {
+    const details = findingDetails(finding);
+    const attribution = findingAttribution(finding, details);
+    const path = findingPath(finding, details);
+    if (!attribution || typeof path !== 'string') continue;
+    yield {
+      kind: 'complexity', attribution,
+      name: displayIdentifier(details.name ?? finding?.name),
+      ...location(path, findingLine(finding, details)),
+    };
   }
 }
 
+function duplicationLocations(finding, details) {
+  const instances = list(details.instances).filter(instance => typeof instance?.file === 'string').slice(0, 2);
+  if (instances.length) return instances.map(instance => location(instance.file, instance.start_line));
+  const path = findingPath(finding, details);
+  return typeof path === 'string' ? [location(path, findingLine(finding, details))] : [];
+}
+
 function* duplicationIdentities(report) {
-  for (const group of list(report.duplication?.clone_groups)) {
-    if (group?.introduced !== true) continue;
-    const locations = list(group.instances).filter(instance => typeof instance?.file === 'string').slice(0, 2);
-    if (locations.length) {
-      yield { kind: 'duplication', attribution: 'introduced', locations: locations.map(instance =>
-        location(instance.file, instance.start_line)) };
-    }
+  for (const finding of list(report.duplication?.findings)) {
+    const details = findingDetails(finding);
+    if (findingAttribution(finding, details) !== 'introduced') continue;
+    const locations = duplicationLocations(finding, details);
+    if (locations.length) yield { kind: 'duplication', attribution: 'introduced', locations };
   }
 }
 
 function* deadCodeIdentities(report) {
-  for (const [rule, issues] of Object.entries(record(report.dead_code) ? report.dead_code : {})) {
-    for (const issue of list(issues)) {
-      if (issue?.introduced !== true || typeof (issue.path ?? issue.file) !== 'string') continue;
-      yield {
-        kind: 'dead_code', attribution: 'introduced', rule: displayIdentifier(rule),
-        ...location(issue.path ?? issue.file, issue.line),
-      };
-    }
+  for (const finding of list(report.dead_code?.findings)) {
+    const details = findingDetails(finding);
+    const path = findingPath(finding, details);
+    if (findingAttribution(finding, details) !== 'introduced' || typeof path !== 'string') continue;
+    yield {
+      kind: 'dead_code', attribution: 'introduced', rule: displayIdentifier(finding?.rule),
+      ...location(path, findingLine(finding, details)),
+    };
   }
 }
 
@@ -241,6 +266,32 @@ function formatFinding(finding) {
   }
 }
 
+function appendAuditSummary(lines, report) {
+  const { attribution, changed_files_count } = report;
+  lines.push('', 'Changed files: ' + changed_files_count, '',
+    '| Analysis | Introduced | Inherited |', '| --- | ---: | ---: |');
+  for (const [key, label] of [['dead_code', 'Dead code'], ['complexity', 'Complexity'], ['duplication', 'Duplication'], ['styling', 'Styling']]) {
+    const measured = suffix => count(attribution[key + '_' + suffix]) ? attribution[key + '_' + suffix] : 'Not reported';
+    lines.push('| ' + label + ' | ' + measured('introduced') + ' | ' + measured('inherited') + ' |');
+  }
+  if (count(attribution.complexity_worsened)) lines.push('', 'Worsened complexity: ' + attribution.complexity_worsened);
+  if (count(attribution.diff_risk_introduced)) lines.push('', 'Introduced diff risks: ' + attribution.diff_risk_introduced);
+  appendFindingExamples(lines, report);
+  lines.push('', 'See the seven-day CI artifact for the complete raw report and exact PR context; inherited debt is not a merge gate.');
+}
+
+function appendFindingExamples(lines, report) {
+  const examples = [], seenExamples = new Set();
+  for (const finding of findingIdentities(report)) {
+    const example = formatFinding(finding);
+    if (seenExamples.has(example)) continue;
+    if (examples.length === maxExamples) break;
+    seenExamples.add(example);
+    examples.push('- ' + example);
+  }
+  if (examples.length) lines.push('', 'Examples of introduced or worsened findings (up to 10):', '', ...examples);
+}
+
 // Retain Fallow's full raw report with the exact commits and PR refs it measured.
 export function artifactReport(result, base, head, context) {
   const { report } = result;
@@ -258,24 +309,7 @@ export function artifactReport(result, base, head, context) {
 
 export function summarize(result) {
   const lines = ['## Fallow: ' + result.label, '', result.reason];
-  if (result.report) {
-    const { attribution, changed_files_count } = result.report;
-    lines.push('', 'Changed files: ' + changed_files_count, '',
-      '| Analysis | Introduced | Inherited |', '| --- | ---: | ---: |');
-    for (const [key, label] of [['dead_code', 'Dead code'], ['complexity', 'Complexity'], ['duplication', 'Duplication'], ['styling', 'Styling']]) {
-      const measured = suffix => count(attribution[key + '_' + suffix]) ? attribution[key + '_' + suffix] : 'Not reported';
-      lines.push('| ' + label + ' | ' + measured('introduced') + ' | ' + measured('inherited') + ' |');
-    }
-    if (count(attribution.complexity_worsened)) lines.push('', 'Worsened complexity: ' + attribution.complexity_worsened);
-    if (count(attribution.diff_risk_introduced)) lines.push('', 'Introduced diff risks: ' + attribution.diff_risk_introduced);
-    const examples = [];
-    for (const finding of findingIdentities(result.report)) {
-      if (examples.length === maxExamples) break;
-      examples.push('- ' + formatFinding(finding));
-    }
-    if (examples.length) lines.push('', 'Examples of introduced or worsened findings (up to 10):', '', ...examples);
-    lines.push('', 'See the seven-day CI artifact for the complete raw report and exact PR context; inherited debt is not a merge gate.');
-  }
+  if (result.report) appendAuditSummary(lines, result.report);
   return lines.join('\n') + '\n';
 }
 

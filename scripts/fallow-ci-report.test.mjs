@@ -228,13 +228,15 @@ test('CLI logs captured tool diagnostics with workflow commands disabled', () =>
 test('raw artifact retains the exact report and true attribution while examples remain bounded', () => {
   const report = sample('warn');
   report.version = '4.0.1';
-  report.complexity = { findings: [
-    { introduced: false, attribution: 'inherited', path: 'src/inherited.js', name: 'inherited' },
-    { introduced: false, attribution: 'worsened', path: 'src/a.js', line: 4, name: 'f\n::error::bad`', raw: 'SECRET_FRAGMENT' },
-    ...Array.from({ length: 210 }, (_, i) => ({ introduced: true, path: 'src/b.js', line: i + 1, name: 'newFn' + i })),
-  ] };
-  report.duplication.clone_groups = [{ introduced: true, instances: [{ file: 'src/c.js', start_line: 3, fragment: 'SECRET_FRAGMENT' }] }];
-  report.dead_code.unused_files = [{ introduced: true, path: 'src/unused.js', actions: ['SECRET_FRAGMENT'] }];
+  report.health.findings = [
+    { details: { introduced: false, attribution: 'inherited', path: 'src/inherited.js', name: 'inherited' }, location: { path: 'src/inherited.js', line: 2 } },
+    { details: { introduced: false, attribution: 'worsened', path: 'src/a.js', name: 'f\n::error::bad`', raw: 'SECRET_FRAGMENT' }, location: { path: 'src/a.js', line: 4 } },
+    ...Array.from({ length: 210 }, (_, i) => ({ details: { introduced: true, path: 'src/b.js', name: 'newFn' + i }, location: { path: 'src/b.js', line: i + 1 } })),
+  ];
+  report.duplication.findings = [{ details: { introduced: true,
+    instances: [{ file: 'src/c.js', start_line: 3, fragment: 'SECRET_FRAGMENT' }] } }];
+  report.dead_code.findings = [{ rule: 'unused-file', details: { introduced: true },
+    location: { path: 'src/unused.js' }, actions: ['SECRET_FRAGMENT'] }];
   const result = classifyAudit(report, 0, base, head);
   assert.equal(result.label, 'Warnings', result.reason);
   const artifact = artifactReport(result, base, head);
@@ -338,6 +340,7 @@ function verifyChangedAudit(fixture, spec, headRef) {
   writeFileSync(input, run.stdout);
   const classified = runReporter(fixture, input, run.status, fixture.baseRef, headRef, output);
   assert.equal(classified.status, 0, classified.stdout + classified.stderr);
+  for (const example of spec.examples ?? []) assert.ok(classified.stdout.includes(example), classified.stdout);
   const evidence = JSON.parse(readFileSync(output, 'utf8'));
   assert.equal(evidence.verdict, spec.expected);
   assert.equal(evidence.validated_base_sha, fixture.baseRef);
@@ -359,14 +362,43 @@ function verifyMalformedAudit(fixture) {
   assert.equal(existsSync(artifact), false);
 }
 
+function verifyDegradedAudit(fixture) {
+  fixture.git('checkout', '--detach', fixture.baseRef);
+  writeFileSync(fixture.path('src/index.js'), 'export const live = ;\n');
+  fixture.git('add', 'src/index.js');
+  fixture.git('commit', '-m', 'degraded source');
+  const headRef = fixture.git('rev-parse', 'HEAD');
+  const run = runFallow(fixture, fixture.baseRef);
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  const diagnostic = report.workspace_diagnostics?.find(item => item.kind === 'source-parse-degraded');
+  assert.equal(diagnostic?.degrades_analysis, true);
+  const input = fixture.evidencePath('degraded.json');
+  const artifact = fixture.evidencePath('degraded-artifact.json');
+  writeFileSync(input, run.stdout);
+  const classified = runReporter(fixture, input, run.status, fixture.baseRef, headRef, artifact);
+  assert.equal(classified.status, 2, classified.stdout + classified.stderr);
+  assert.match(classified.stdout, /Fallow reported degraded analysis/);
+  assert.equal(existsSync(artifact), false);
+}
+
 test('real locked Fallow audits validate clean, warning, failure, zero-delta and malformed reports', () => {
   const fixture = createFallowFixture();
   const cases = [
     { label: 'clean', expected: 'pass', status: 0, source: fixture.existing.replace('console.log', 'console.info') },
     { label: 'warn', expected: 'warn', status: 0,
-      source: fixture.existing.replace('  return -1;', '  if (x === 4) return 4;\n  return -1;'), positiveCounts: ['complexity_worsened'] },
+      source: fixture.existing.replace('  return -1;', '  if (x === 4) return 4;\n  return -1;'), positiveCounts: ['complexity_worsened'],
+      examples: ['Worsened complexity: `src/index.js:1` — `choose`'] },
     { label: 'fail', expected: 'fail', status: 1, source: fixture.existing,
-      additionalFiles: { 'src/unused.js': 'export const unused = 1;\n' }, positiveCounts: ['dead_code_introduced'] },
+      additionalFiles: { 'src/unused.js': 'export const unused = 1;\n' }, positiveCounts: ['dead_code_introduced'],
+      examples: ['Introduced dead code (`unused-file`): `src/unused.js`'] },
+    { label: 'duplication', expected: 'warn', status: 0,
+      source: `import { alpha } from './alpha.js';\nimport { beta } from './beta.js';\n${fixture.existing}\nconsole.log(alpha(1) + beta(2));\n`,
+      additionalFiles: {
+        'src/alpha.js': `export function alpha(input) {\n${Array.from({ length: 25 }, (_, i) => `  const item${i} = input + ${i};`).join('\n')}\n  return item24;\n}\n`,
+        'src/beta.js': `export function beta(input) {\n${Array.from({ length: 25 }, (_, i) => `  const item${i} = input + ${i};`).join('\n')}\n  return item24;\n}\n`,
+      }, positiveCounts: ['duplication_introduced'],
+      examples: ['Introduced duplication: `src/alpha.js:1` and `src/beta.js:1`'] },
   ];
   try {
     for (const spec of cases) {
@@ -374,6 +406,7 @@ test('real locked Fallow audits validate clean, warning, failure, zero-delta and
       verifyZeroDelta(fixture, spec.label, headRef);
       verifyChangedAudit(fixture, spec, headRef);
     }
+    verifyDegradedAudit(fixture);
     verifyMalformedAudit(fixture);
   } finally {
     rmSync(fixture.dir, { recursive: true, force: true });
