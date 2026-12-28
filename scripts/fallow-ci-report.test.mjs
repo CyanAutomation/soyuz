@@ -11,14 +11,30 @@ import { artifactReport, classifyAudit, summarize } from './fallow-ci-report.mjs
 const base = 'a'.repeat(40);
 const head = 'b'.repeat(40);
 const sample = verdict => ({
-  kind: 'audit', command: 'audit', schema_version: 15, verdict,
+  kind: 'audit', command: 'audit', protocol_version: 1, schema_version: 1,
+  version: '4.0.1', verdict, exit_code: verdict === 'fail' ? 1 : 0,
   changed_files_count: 2, base_ref: base, head_sha: head.slice(0, 7),
+  summary: {
+    dead_code_findings: 0, dead_code_has_errors: false, complexity_findings: 0,
+    max_cyclomatic: null, duplication_clone_groups: 0,
+    invalid_suppression_marker_findings: 0,
+    invalid_threshold_override_findings: 0, by_rule: {}, total_findings: 0,
+  },
+  workspace_diagnostics: [], findings: [],
+  dead_code: { schema_version: 1, version: '4.0.1', total_findings: 0, summary: { total_findings: 0 }, findings: [] },
+  duplication: { schema_version: 1, version: '4.0.1', summary: { total_findings: 0 }, findings: [] },
+  health: { schema_version: 1, summary: { total_findings: 0 }, sections: ['complexity'], findings: [] },
+  architecture: { schema_version: 1, total_findings: 0, findings: [] },
+  type_aware: { enabled: false, version: null },
   attribution: {
-    gate: 'new-only',
+    gate: 'new-only', worsened: 'warn',
     dead_code_introduced: 0, dead_code_inherited: 12,
     complexity_introduced: 0, complexity_inherited: 3,
     duplication_introduced: 0, duplication_inherited: 5,
     complexity_worsened: 1, diff_risk_introduced: 0,
+    invalid_suppression_marker_introduced: 0, invalid_suppression_marker_inherited: 0,
+    invalid_threshold_override_introduced: 0, invalid_threshold_override_inherited: 0,
+    styling_introduced: 0, styling_inherited: 0, duplication_demoted: 0,
   },
   gate_outcomes: { 'audit-verdict': { status: verdict, enforced: true } },
 });
@@ -38,7 +54,24 @@ test('runner errors, malformed/missing reports and mismatched verdicts fail visi
     [sample('pass'), 127, base, head],
     [undefined, 0, base, head],
     [{ verdict: 'pass' }, 0, base, head],
-    [{ ...sample('pass'), schema_version: 16 }, 0, base, head],
+    [{ ...sample('pass'), schema_version: 2 }, 0, base, head],
+    [{ ...sample('pass'), version: '4.0.0' }, 0, base, head],
+    [{ ...sample('pass'), protocol_version: undefined }, 0, base, head],
+    [{ ...sample('pass'), exit_code: 1 }, 0, base, head],
+    [{ ...sample('pass'), workspace_diagnostics: undefined }, 0, base, head],
+    [{ ...sample('pass'), health: undefined }, 0, base, head],
+    [{ ...sample('pass'), duplication: { ...sample('pass').duplication, findings: undefined } }, 0, base, head],
+    [{ ...sample('pass'), summary: { ...sample('pass').summary, total_findings: undefined } }, 0, base, head],
+    [{ ...sample('pass'), changed_files_count: undefined }, 0, base, head],
+    ...['dead_code_introduced', 'dead_code_inherited', 'complexity_introduced', 'complexity_inherited',
+      'duplication_introduced', 'duplication_inherited', 'complexity_worsened', 'diff_risk_introduced',
+      'invalid_suppression_marker_introduced', 'invalid_suppression_marker_inherited',
+      'invalid_threshold_override_introduced', 'invalid_threshold_override_inherited',
+      'styling_introduced', 'styling_inherited', 'duplication_demoted'].map(key => {
+      const attribution = { ...sample('pass').attribution };
+      delete attribution[key];
+      return [{ ...sample('pass'), attribution }, 0, base, head];
+    }),
     [sample('pass'), 1, base, head],
     [sample('fail'), 0, base, head],
     [sample('pass'), 0, 'c'.repeat(40), head],
@@ -63,11 +96,11 @@ test('runner errors, malformed/missing reports and mismatched verdicts fail visi
   }
 });
 
-test('optional styling is shown as not reported, independently of a measured zero', () => {
+test('v4 styling counts distinguish a measured zero from inherited findings', () => {
   const report = sample('pass');
-  assert.match(summarize(classifyAudit(report, 0, base, head)), /Styling \| Not reported \| Not reported/);
-  report.attribution.styling_introduced = 0;
-  assert.match(summarize(classifyAudit(report, 0, base, head)), /Styling \| 0 \| Not reported/);
+  assert.match(summarize(classifyAudit(report, 0, base, head)), /Styling \| 0 \| 0/);
+  report.attribution.styling_inherited = 7;
+  assert.match(summarize(classifyAudit(report, 0, base, head)), /Styling \| 0 \| 7/);
 });
 
 test('known optional gate statuses permit explicitly unenforced or skipped outcomes', () => {
@@ -79,9 +112,28 @@ test('known optional gate statuses permit explicitly unenforced or skipped outco
 
 test('degrading analysis diagnostics fail closed without blocking informational diagnostics', () => {
   const report = sample('pass');
-  report.dead_code = { workspace_diagnostics: [{ kind: 'boundaries-not-configured' }] };
+  report.workspace_diagnostics = [{ kind: 'boundaries-not-configured', severity: 'error' }];
   assert.equal(classifyAudit(report, 0, base, head).exit, 0);
-  report.dead_code.workspace_diagnostics.push({ kind: 'source-parse-degraded', degrades_analysis: true });
+  report.workspace_diagnostics.push({ kind: 'source-parse-degraded', severity: 'info', degrades_analysis: true });
+  assert.equal(classifyAudit(report, 0, base, head).exit, 2);
+});
+
+test('zero-delta v4 reports require a clean verdict and zero introduced counts', () => {
+  const report = sample('pass');
+  report.changed_files_count = 0;
+  report.summary.total_findings = 0;
+  report.attribution.complexity_worsened = 0;
+  delete report.dead_code;
+  delete report.duplication;
+  delete report.health;
+  delete report.architecture;
+  delete report.workspace_diagnostics;
+  delete report.findings;
+  assert.equal(classifyAudit(report, 0, base, head).exit, 0);
+  report.attribution.styling_introduced = 1;
+  assert.equal(classifyAudit(report, 0, base, head).exit, 2);
+  report.attribution.styling_introduced = 0;
+  report.summary.total_findings = 1;
   assert.equal(classifyAudit(report, 0, base, head).exit, 2);
 });
 
@@ -136,12 +188,20 @@ test('CLI logs captured tool diagnostics with workflow commands disabled', () =>
   const input = join(dir, 'audit.json');
   const output = join(dir, 'artifact.json');
   const diagnostics = join(dir, 'stderr.txt');
+  const contextFile = join(dir, 'context.json');
   const env = { ...process.env, GITHUB_STEP_SUMMARY: join(dir, 'test-summary.md') };
   try {
     writeFileSync(input, JSON.stringify({ ...sample('pass'), base_ref: currentHead, head_sha: currentHead.slice(0, 7) }));
     writeFileSync(diagnostics, 'some message\n::error::untrusted diagnostic\n');
-    const run = spawnSync(process.execPath, [script, input, '0', currentHead, currentHead, output, diagnostics], { encoding: 'utf8', env });
+    const context = {
+      source: { repository: 'CyanAutomation/soyuz', ref: 'codex/fallow-4-rollout', sha: currentHead },
+      target: { repository: 'CyanAutomation/soyuz', ref: 'main', sha: currentHead },
+      merge_base_sha: currentHead, analyzed_head_sha: currentHead,
+    };
+    writeFileSync(contextFile, JSON.stringify(context));
+    const run = spawnSync(process.execPath, [script, input, '0', currentHead, currentHead, output, diagnostics, contextFile], { encoding: 'utf8', env });
     assert.equal(run.status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')).pull_request, context);
     const stop = run.stdout.match(/::stop-commands::([0-9a-f-]+)\n/);
     assert.ok(stop);
     const diagStart = stop.index + stop[0].length;
@@ -153,44 +213,53 @@ test('CLI logs captured tool diagnostics with workflow commands disabled', () =>
     const missing = spawnSync(process.execPath, [script, input, '0', currentHead, currentHead, join(dir, 'missing-output.json'), join(dir, 'missing-stderr')], { encoding: 'utf8', env });
     assert.equal(missing.status, 2);
     assert.equal(existsSync(join(dir, 'missing-output.json')), false);
+    writeFileSync(contextFile, JSON.stringify({ ...context, analyzed_head_sha: base }));
+    const mismatchPath = join(dir, 'mismatched-context-output.json');
+    const mismatch = spawnSync(process.execPath,
+      [script, input, '0', currentHead, currentHead, mismatchPath, diagnostics, contextFile], { encoding: 'utf8', env });
+    assert.equal(mismatch.status, 2);
+    assert.match(mismatch.stdout, /does not match the audit context/);
+    assert.equal(existsSync(mismatchPath), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('structured artifact and examples are bounded, attributed, and command-safe', () => {
+test('raw artifact retains the exact report and true attribution while examples remain bounded', () => {
   const report = sample('warn');
-  report.version = '3.59.1';
+  report.version = '4.0.1';
   report.complexity = { findings: [
     { introduced: false, attribution: 'inherited', path: 'src/inherited.js', name: 'inherited' },
     { introduced: false, attribution: 'worsened', path: 'src/a.js', line: 4, name: 'f\n::error::bad`', raw: 'SECRET_FRAGMENT' },
     ...Array.from({ length: 210 }, (_, i) => ({ introduced: true, path: 'src/b.js', line: i + 1, name: 'newFn' + i })),
   ] };
-  report.duplication = { clone_groups: [{ introduced: true, instances: [{ file: 'src/c.js', start_line: 3, fragment: 'SECRET_FRAGMENT' }] }] };
-  report.dead_code = { unused_files: [{ introduced: true, path: 'src/unused.js', actions: ['SECRET_FRAGMENT'] }] };
+  report.duplication.clone_groups = [{ introduced: true, instances: [{ file: 'src/c.js', start_line: 3, fragment: 'SECRET_FRAGMENT' }] }];
+  report.dead_code.unused_files = [{ introduced: true, path: 'src/unused.js', actions: ['SECRET_FRAGMENT'] }];
   const result = classifyAudit(report, 0, base, head);
+  assert.equal(result.label, 'Warnings', result.reason);
   const artifact = artifactReport(result, base, head);
-  assert.equal(artifact.head_sha, head);
-  assert.equal(artifact.fallow_version, '3.59.1');
+  assert.equal(artifact.analyzed_head_sha, head);
+  assert.equal(artifact.validated_base_sha, base);
+  assert.equal(artifact.fallow_version, '4.0.1');
   assert.equal(artifact.verdict, 'warn');
-  assert.equal(artifact.findings.length, 200);
-  assert.equal(artifact.findings_truncated, true);
-  assert.equal(artifact.findings[0].attribution, 'worsened');
-  assert.equal(artifact.findings[0].path, 'src/a.js');
-  assert.doesNotMatch(JSON.stringify(artifact), /SECRET_FRAGMENT|::error::|src\/inherited/);
+  assert.deepEqual(artifact.raw_report, report);
+  assert.equal(artifact.attribution.complexity_worsened, 1);
+  assert.match(JSON.stringify(artifact), /SECRET_FRAGMENT/);
   const summary = summarize(result);
   assert.equal(summary.match(/^- (?:Worsened|Introduced) complexity:/gm).length, 10);
   assert.doesNotMatch(summary, /SECRET_FRAGMENT|::error::|src\/inherited/);
 });
 
-test('real locked Fallow audits verify clean, warnings, findings and execution errors in a disposable Git fixture', () => {
+function createFallowFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'fallow-ci-real-'));
+  const evidenceDir = mkdtempSync(join(tmpdir(), 'fallow-ci-evidence-'));
   const script = fileURLToPath(new URL('./fallow-ci-report.mjs', import.meta.url));
   const fallow = fileURLToPath(new URL('../node_modules/fallow/bin/fallow', import.meta.url));
   const expectedVersion = JSON.parse(readFileSync(new URL('../node_modules/fallow/package.json', import.meta.url), 'utf8')).version;
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const path = name => join(dir, name);
-  const env = { ...process.env, GITHUB_STEP_SUMMARY: path('summary.md') };
+  const evidencePath = name => join(evidenceDir, name);
+  const env = { ...process.env, GITHUB_STEP_SUMMARY: evidencePath('summary.md') };
   const existing = [
     'function choose(x) {',
     ...Array.from({ length: 4 }, (_, i) => '  if (x === ' + i + ') return ' + i + ';'),
@@ -199,64 +268,115 @@ test('real locked Fallow audits verify clean, warnings, findings and execution e
     'console.log(choose(Number(process.argv[2])));',
     '',
   ].join('\n');
-  const commit = (name, source) => {
-    writeFileSync(path('src/index.js'), source);
-    git('add', 'src');
-    git('commit', '-m', name);
-    return git('rev-parse', 'HEAD');
-  };
-  const audit = ref => spawnSync(process.execPath,
-    [fallow, 'audit', '--base', ref, '--gate', 'new-only', '--format', 'json'], { cwd: dir, encoding: 'utf8', env });
-  const runReporter = (input, status, baseRef, headRef, artifact) =>
-    spawnSync(process.execPath, [script, input, String(status), baseRef, headRef, artifact], { cwd: dir, encoding: 'utf8', env });
-  try {
-    git('init', '-q');
-    git('config', 'user.email', 'test@example.test');
-    git('config', 'user.name', 'Fallow fixture');
-    mkdirSync(path('src'));
-    mkdirSync(path('node_modules')); // no fixture dependencies
-    writeFileSync(path('package.json'), JSON.stringify({ name: 'audit-fixture', private: true, type: 'module', main: 'src/index.js' }));
-    writeFileSync(path('.fallowrc.json'), JSON.stringify({ entry: ['src/index.js'], health: { maxCognitive: 3, maxCyclomatic: 3 } }));
-    git('add', 'package.json', '.fallowrc.json');
-    const baseRef = commit('base', existing);
+  git('init', '-q');
+  git('config', 'user.email', 'test@example.test');
+  git('config', 'user.name', 'Fallow fixture');
+  mkdirSync(path('src'));
+  mkdirSync(path('node_modules')); // no fixture dependencies
+  writeFileSync(path('package.json'), JSON.stringify({ name: 'audit-fixture', private: true, type: 'module', main: 'src/index.js' }));
+  writeFileSync(path('.fallowrc.json'), JSON.stringify({ entry: ['src/index.js'], health: { maxCognitive: 3, maxCyclomatic: 3 } }));
+  git('add', 'package.json', '.fallowrc.json');
+  writeFileSync(path('src/index.js'), existing);
+  git('add', 'src');
+  git('commit', '-m', 'base');
 
-    const cases = [
-      { label: 'clean', expected: 'pass', status: 0, source: existing.replace('console.log', 'console.info') },
-      { label: 'warn', expected: 'warn', status: 0, source: existing.replace('  return -1;', '  if (x === 4) return 4;\n  return -1;') },
-      { label: 'fail', expected: 'fail', status: 1, source: existing, orphan: true },
-    ];
-    for (const fixture of cases) {
-      git('checkout', '--detach', baseRef);
-      if (fixture.orphan) writeFileSync(path('src/unused.js'), 'export const unused = 1;\n');
-      const headRef = commit(fixture.label, fixture.source);
-      const run = audit(baseRef);
-      assert.equal(run.status, fixture.status, run.stderr);
-      const report = JSON.parse(run.stdout);
-      assert.equal(report.verdict, fixture.expected);
-      assert.equal(report.version, expectedVersion);
-      const input = path(fixture.label + '.json');
-      const output = path(fixture.label + '-artifact.json');
-      writeFileSync(input, run.stdout);
-      const classified = runReporter(input, run.status, baseRef, headRef, output);
-      assert.equal(classified.status, 0, classified.stderr);
-      const retained = JSON.parse(readFileSync(output, 'utf8'));
-      assert.equal(retained.verdict, fixture.expected);
-      assert.equal(retained.base_ref, baseRef);
-      assert.equal(retained.head_sha, headRef);
-      if (fixture.expected === 'warn') assert.ok(retained.findings.some(finding => finding.attribution === 'worsened' && finding.name === 'choose'));
-      if (fixture.expected === 'fail') assert.ok(retained.findings.some(finding => finding.kind === 'dead_code' && finding.path === 'src/unused.js'));
-      // Retention errors fail even when the underlying audit is valid.
-      assert.equal(runReporter(input, run.status, baseRef, headRef, output).status, 2);
+  return {
+    dir, evidenceDir, git, path, evidencePath, env, existing,
+    baseRef: git('rev-parse', 'HEAD'), script, fallow, expectedVersion,
+  };
+}
+
+function commitAuditHead(fixture, spec) {
+  fixture.git('checkout', '--detach', fixture.baseRef);
+  for (const [name, source] of Object.entries(spec.additionalFiles ?? {})) writeFileSync(fixture.path(name), source);
+  writeFileSync(fixture.path('src/index.js'), spec.source);
+  fixture.git('add', 'src');
+  fixture.git('commit', '-m', spec.label);
+  return fixture.git('rev-parse', 'HEAD');
+}
+
+function runFallow(fixture, baseRef) {
+  return spawnSync(process.execPath,
+    [fixture.fallow, 'audit', '--base', baseRef, '--gate', 'new-only', '--format', 'json'],
+    { cwd: fixture.dir, encoding: 'utf8', env: fixture.env });
+}
+
+function runReporter(fixture, input, status, baseRef, headRef, artifact) {
+  return spawnSync(process.execPath,
+    [fixture.script, input, String(status), baseRef, headRef, artifact],
+    { cwd: fixture.dir, encoding: 'utf8', env: fixture.env });
+}
+
+function verifyZeroDelta(fixture, label, headRef) {
+  const run = runFallow(fixture, headRef);
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.version, '4.0.1');
+  assert.equal(report.schema_version, 1);
+  assert.equal(report.protocol_version, 1);
+  assert.equal(report.changed_files_count, 0);
+  assert.equal(report.summary.total_findings, 0);
+  const input = fixture.evidencePath(label + '-zero.json');
+  const output = fixture.evidencePath(label + '-zero-artifact.json');
+  writeFileSync(input, run.stdout);
+  assert.equal(runReporter(fixture, input, run.status, headRef, headRef, output).status, 0);
+  const evidence = JSON.parse(readFileSync(output, 'utf8'));
+  assert.equal(evidence.raw_report.changed_files_count, 0);
+  assert.equal(evidence.raw_report.exit_code, 0);
+}
+
+function verifyChangedAudit(fixture, spec, headRef) {
+  const run = runFallow(fixture, fixture.baseRef);
+  assert.equal(run.status, spec.status, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.version, fixture.expectedVersion);
+  assert.equal(report.protocol_version, 1);
+  assert.equal(report.schema_version, 1);
+  assert.equal(report.verdict, spec.expected);
+  const input = fixture.evidencePath(spec.label + '.json');
+  const output = fixture.evidencePath(spec.label + '-artifact.json');
+  writeFileSync(input, run.stdout);
+  const classified = runReporter(fixture, input, run.status, fixture.baseRef, headRef, output);
+  assert.equal(classified.status, 0, classified.stdout + classified.stderr);
+  const evidence = JSON.parse(readFileSync(output, 'utf8'));
+  assert.equal(evidence.verdict, spec.expected);
+  assert.equal(evidence.validated_base_sha, fixture.baseRef);
+  assert.equal(evidence.analyzed_head_sha, headRef);
+  assert.deepEqual(evidence.raw_report, report);
+  for (const key of spec.positiveCounts ?? []) assert.ok(evidence.attribution[key] > 0, key);
+  assert.equal(runReporter(fixture, input, run.status, fixture.baseRef, headRef, output).status, 2);
+}
+
+function verifyMalformedAudit(fixture) {
+  const invalid = runFallow(fixture, 'not-a-valid-ref');
+  assert.equal(invalid.status, 2);
+  const malformed = fixture.evidencePath('malformed.json');
+  const artifact = fixture.evidencePath('invalid-artifact.json');
+  writeFileSync(malformed, '{broken');
+  const headRef = fixture.git('rev-parse', 'HEAD');
+  assert.equal(runReporter(fixture, malformed, 0, fixture.baseRef, headRef, artifact).status, 2);
+  assert.equal(runReporter(fixture, malformed, invalid.status, fixture.baseRef, headRef, artifact).status, 2);
+  assert.equal(existsSync(artifact), false);
+}
+
+test('real locked Fallow audits validate clean, warning, failure, zero-delta and malformed reports', () => {
+  const fixture = createFallowFixture();
+  const cases = [
+    { label: 'clean', expected: 'pass', status: 0, source: fixture.existing.replace('console.log', 'console.info') },
+    { label: 'warn', expected: 'warn', status: 0,
+      source: fixture.existing.replace('  return -1;', '  if (x === 4) return 4;\n  return -1;'), positiveCounts: ['complexity_worsened'] },
+    { label: 'fail', expected: 'fail', status: 1, source: fixture.existing,
+      additionalFiles: { 'src/unused.js': 'export const unused = 1;\n' }, positiveCounts: ['dead_code_introduced'] },
+  ];
+  try {
+    for (const spec of cases) {
+      const headRef = commitAuditHead(fixture, spec);
+      verifyZeroDelta(fixture, spec.label, headRef);
+      verifyChangedAudit(fixture, spec, headRef);
     }
-    const invalid = audit('not-a-valid-ref');
-    assert.equal(invalid.status, 2);
-    const malformed = path('malformed.json');
-    const invalidArtifact = path('invalid-artifact.json');
-    writeFileSync(malformed, '{broken');
-    assert.equal(runReporter(malformed, 0, baseRef, git('rev-parse', 'HEAD'), invalidArtifact).status, 2);
-    assert.equal(runReporter(malformed, invalid.status, baseRef, git('rev-parse', 'HEAD'), invalidArtifact).status, 2);
-    assert.equal(existsSync(invalidArtifact), false);
+    verifyMalformedAudit(fixture);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(fixture.dir, { recursive: true, force: true });
+    rmSync(fixture.evidenceDir, { recursive: true, force: true });
   }
 });
