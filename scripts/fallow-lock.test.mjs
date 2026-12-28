@@ -17,7 +17,7 @@ test('Fallow 4.0.1 and the health-baseline v3 fallback are exactly locked', () =
   for (const [name, version] of [['node_modules/fallow', '4.0.1'], ['node_modules/fallow-legacy', '3.59.1']]) {
     const entry = lock.packages[name];
     assert.equal(entry?.version, version, `${name} version`);
-    assert.match(entry?.resolved ?? '', /https:\/\/registry\.npmjs\.org\/fallow\/-\/fallow-/);
+    assert.equal(entry?.resolved, `https://registry.npmjs.org/fallow/-/fallow-${version}.tgz`);
     assert.match(entry?.integrity ?? '', /^sha512-[A-Za-z0-9+/]+=*$/);
   }
 });
@@ -29,7 +29,7 @@ test('all Fallow native platform packages have exact versions and integrity hash
       const entry = Object.entries(packages).find(([path, value]) =>
         path.endsWith(`/@fallow-cli/${platform}`) && value.version === version)?.[1];
       assert.ok(entry, `missing @fallow-cli/${platform}@${version}`);
-      assert.match(entry.resolved ?? '', new RegExp(`https://registry\\.npmjs\\.org/@fallow-cli/${platform}/-/${platform}-${version}\\.tgz`));
+      assert.equal(entry.resolved, `https://registry.npmjs.org/@fallow-cli/${platform}/-/${platform}-${version}.tgz`);
       assert.match(entry.integrity ?? '', /^sha512-[A-Za-z0-9+/]+=*$/);
       assert.equal(entry.optional, true, `@fallow-cli/${platform}@${version} remains an optional platform package`);
     }
