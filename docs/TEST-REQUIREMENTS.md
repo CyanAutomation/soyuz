@@ -4,6 +4,7 @@ Tests carry the IDs below in their `it()` names; one test may cover more than on
 
 | ID | Requirement | Canonical source |
 | --- | --- | --- |
+| ISHIGAMI-FACTORY-ACCEPTANCE-01 | One fixture-pinned README task crosses local Queue admission, durable receipt, signed managed assignment, Senku advisory, claim-bound validation evidence, publication intent, lost-reply replay, and cancellation using the real Soyuz Worker with local D1 and fake providers. | [Offline Ishigami factory acceptance](ISHIGAMI-FACTORY-ACCEPTANCE.md) |
 | `PUBLICATION-DISPATCH-01` | The scheduled Worker sends the original authorized request to Kirisame, retries with the same identity and content after a lost acknowledgement, and skips cancelled or expired intents. | [Architecture: run lifecycle](ARCHITECTURE.md#run-lifecycle) |
 | `PUBLICATION-RESTART-01` | A pending, authorized Testacoda-shaped publication survives a Soyuz Worker reload in disposable D1/R2, keeps its publication identity and fingerprint, dispatches once to a recording fake, and leaves expired or cancelled work undispatched. | [Architecture: run lifecycle](ARCHITECTURE.md#run-lifecycle) |
 | `AUTH-MINIMUM-01` | Configured API tokens have a 16-character minimum. | [Deployment token configuration](DEPLOYMENT.md#api-token-configuration) |
