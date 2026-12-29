@@ -156,50 +156,92 @@ async function dashboardCall(env: Env, path: string, method = "GET", body?: unkn
 }
 
 function instrumentDatabase(database: Env["DB"]) {
-  const operations: Array<{ kind: string; rowsRead: number; rowsWritten: number }> = [];
-  const statementSql = new WeakMap<object, string>();
+  const operations: Array<{ source: "all" | "run" | "batch"; rowsRead: number; rowsWritten: number }> = [];
   const statementOriginal = new WeakMap<object, D1PreparedStatement>();
-  const record = (sql: string, meta: { rows_read?: number; rows_written?: number }) => operations.push({
-    kind: /^\s*(select|insert|update|delete)/i.exec(sql)?.[1]?.toLowerCase() ?? "other",
-    rowsRead: Number(meta.rows_read ?? 0),
-    rowsWritten: Number(meta.rows_written ?? 0),
-  });
+  let statements = 0;
+  let unmeasuredFirstCalls = 0;
+  const record = (
+    result: { meta?: { rows_read?: number; rows_written?: number } },
+    source: "all" | "run" | "batch",
+  ) => {
+    const rowsRead = result.meta?.rows_read;
+    const rowsWritten = result.meta?.rows_written;
+    if (!Number.isSafeInteger(rowsRead) || (rowsRead ?? -1) < 0
+      || !Number.isSafeInteger(rowsWritten) || (rowsWritten ?? -1) < 0) {
+      throw new Error(`Fleet lifecycle D1 ${source}() result has no complete row metadata`);
+    }
+    operations.push({ source, rowsRead: rowsRead!, rowsWritten: rowsWritten! });
+  };
   const wrapped = {
     prepare(sql: string) {
       const statement = database.prepare(sql);
       return {
         bind(...values: unknown[]) {
           const bound = statement.bind(...values);
-          const proxy = {
-            async first<T>() {
-              const result = await bound.all<T>();
-              record(sql, result.meta ?? {});
-              return result.results?.[0] ?? null;
+          const tracked = {
+            async first<T>(columnName?: string) {
+              statements += 1;
+              unmeasuredFirstCalls += 1;
+              return columnName === undefined ? bound.first<T>() : bound.first<T>(columnName);
             },
             async all<T>() {
+              statements += 1;
               const result = await bound.all<T>();
-              record(sql, result.meta ?? {});
+              record(result, "all");
               return result;
             },
             async run() {
+              statements += 1;
               const result = await bound.run();
-              record(sql, result.meta ?? {});
+              record(result, "run");
               return result;
             },
+            async raw() {
+              throw new Error("Fleet lifecycle D1 instrumentation does not support raw()");
+            },
           };
-          statementSql.set(proxy, sql);
-          statementOriginal.set(proxy, bound);
-          return proxy;
+          statementOriginal.set(tracked, bound);
+          return tracked;
         },
       };
     },
-    async batch(statements: object[]) {
-      const result = await database.batch(statements.map((statement) => statementOriginal.get(statement)!));
-      result.forEach((item, index) => record(statementSql.get(statements[index]!) ?? "", item.meta ?? {}));
+    async batch(batchStatements: D1PreparedStatement[]) {
+      const originals = batchStatements.map((statement, index) => {
+        const original = statementOriginal.get(statement);
+        if (!original) throw new Error(`Fleet lifecycle D1 batch received an untracked statement at index ${index}`);
+        return original;
+      });
+      statements += batchStatements.length;
+      const result = await database.batch(originals);
+      if (!Array.isArray(result) || result.length !== batchStatements.length) {
+        throw new Error("Fleet lifecycle D1 batch returned incomplete row metadata");
+      }
+      result.forEach((item) => record(item, "batch"));
       return result;
     },
+    async exec() {
+      throw new Error("Fleet lifecycle D1 instrumentation does not support exec()");
+    },
+    async dump() {
+      throw new Error("Fleet lifecycle D1 instrumentation does not support dump()");
+    },
+    withSession() {
+      throw new Error("Fleet lifecycle D1 instrumentation does not support withSession()");
+    },
   } as unknown as Env["DB"];
-  return { DB: wrapped, operations };
+  const snapshot = () => ({
+    statements,
+    unmeasuredFirstCalls,
+    metadataStatements: operations.length,
+    metadataRowsRead: operations.reduce((total, item) => total + item.rowsRead, 0),
+    metadataRowsWritten: operations.reduce((total, item) => total + item.rowsWritten, 0),
+  });
+  const reset = () => {
+    operations.length = 0;
+    statements = 0;
+    unmeasuredFirstCalls = 0;
+  };
+  return { DB: wrapped, snapshot, reset };
 }
 
 describe("fleet node enrollment and operator lifecycle", () => {
@@ -382,7 +424,7 @@ describe("fleet node enrollment and operator lifecycle", () => {
     expect((audit.results ?? []).every((row) => row.actor.includes("123"))).toBe(true);
   });
 
-  it("records local D1 row-read/write metadata for heartbeat and Fleet dashboard status", async () => {
+  it("records direct local D1 result metadata for heartbeat and Fleet dashboard status", async () => {
     const { bindings } = testEnv({ oauth: true });
     const idleKey = await createSigningKey();
     const activeKey = await createSigningKey();
@@ -406,40 +448,57 @@ describe("fleet node enrollment and operator lifecycle", () => {
       "/v1/worker/fleet/heartbeat", { active: 0 }), measuredEnv);
     expect(heartbeat.status).toBe(200);
     expect((await dashboardCall(measuredEnv, "/dashboard/api/fleet/nodes")).response.status).toBe(200);
-    const idleTotals = instrumented.operations.reduce((result, item) => ({
-      statements: result.statements + 1,
-      rowsRead: result.rowsRead + item.rowsRead,
-      rowsWritten: result.rowsWritten + item.rowsWritten,
-    }), { statements: 0, rowsRead: 0, rowsWritten: 0 });
-    instrumented.operations.length = 0;
+    const idleTotals = instrumented.snapshot();
+    expect(idleTotals).toEqual({
+      statements: 4,
+      unmeasuredFirstCalls: 3,
+      metadataStatements: 1,
+      metadataRowsRead: 11,
+      metadataRowsWritten: 0,
+    });
+    instrumented.reset();
     const started = await handleRequest(await signedNodeRequest(activeKey, "node-metrics-active", 1,
       `/v1/worker/runs/${runId}/started`, {
         contractVersion: "1", callbackId: crypto.randomUUID(), claimCallbackId: claimId, workerId: "node-metrics-active",
       }, crypto.randomUUID().replaceAll("-", ""), crypto.randomUUID(), claimId), measuredEnv);
     expect(started.status).toBe(200);
-    const activeTotals = instrumented.operations.reduce((result, item) => ({
-      statements: result.statements + 1,
-      rowsRead: result.rowsRead + item.rowsRead,
-      rowsWritten: result.rowsWritten + item.rowsWritten,
-    }), { statements: 0, rowsRead: 0, rowsWritten: 0 });
-    expect(idleTotals).toEqual({ statements: 4, rowsRead: 17, rowsWritten: 5 });
-    expect(activeTotals).toEqual({ statements: 10, rowsRead: 35, rowsWritten: 15 });
+    const activeTotals = instrumented.snapshot();
+    expect(activeTotals).toEqual({
+      statements: 10,
+      unmeasuredFirstCalls: 8,
+      metadataStatements: 2,
+      metadataRowsRead: 20,
+      metadataRowsWritten: 12,
+    });
     expect(activeTotals.statements).toBeGreaterThan(4);
-    expect(activeTotals.rowsRead).toBeGreaterThan(0);
-    expect(activeTotals.rowsWritten).toBeGreaterThan(0);
+    expect(activeTotals.metadataStatements).toBeGreaterThan(0);
 
     const cleanupAt = Date.now();
     await bindings.DB.prepare("INSERT INTO fleet_nonces(node_id,generation,nonce,expires_at) VALUES (?,1,?,?)")
       .bind("node-metrics-idle", crypto.randomUUID().replaceAll("-", ""), cleanupAt - 1).run();
-    instrumented.operations.length = 0;
+    instrumented.reset();
     const cleanup = await purgeExpiredFleetCredentials(measuredEnv, new Date(cleanupAt));
     expect(cleanup.nonces).toBe(1);
-    const cleanupTotals = instrumented.operations.reduce((result, item) => ({
-      statements: result.statements + 1,
-      rowsRead: result.rowsRead + item.rowsRead,
-      rowsWritten: result.rowsWritten + item.rowsWritten,
-    }), { statements: 0, rowsRead: 0, rowsWritten: 0 });
-    expect(cleanupTotals).toEqual({ statements: 3, rowsRead: 8, rowsWritten: 1 });
+    const cleanupTotals = instrumented.snapshot();
+    expect(cleanupTotals).toEqual({
+      statements: 3,
+      unmeasuredFirstCalls: 0,
+      metadataStatements: 3,
+      metadataRowsRead: 8,
+      metadataRowsWritten: 1,
+    });
+  });
+
+  it("rejects untracked statements before calling the lifecycle D1 batch", async () => {
+    const underlyingBatch = vi.fn(async () => []);
+    const instrumented = instrumentDatabase({
+      prepare: vi.fn(),
+      batch: underlyingBatch,
+    } as unknown as Env["DB"]);
+
+    await expect(instrumented.DB.batch([{} as D1PreparedStatement]))
+      .rejects.toThrow(/untracked statement at index 0/);
+    expect(underlyingBatch).not.toHaveBeenCalled();
   });
 
   it("rejects unauthorized dashboard operators and rotates only to a proof-backed exact key", async () => {

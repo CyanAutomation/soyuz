@@ -14,7 +14,7 @@ The local proof uses the real Soyuz Worker entry points with synthetic signing k
 - Malformed, unknown, mismatched, wrong-Queue, and transient D1 failures; messages are retried rather than ACKed.
 - Paused/draining eligibility, disabled assignment mode, rejection of shared-key claim while managed mode is enabled, assignment replay with the same logical request ID, capacity/repository-ref serialization, and claim fencing/recovery.
 - Cancellation while draining; the current signed owner can finish the already claimed run while the draining node receives no new assignment.
-- Local D1 statement and row metadata for idle polls and receipt insert/replay. These measurements exclude Worker CPU, external account activity, and real Queue operation billing.
+- Local D1 statement counts and direct result metadata for idle polls and receipt insert/replay. Native `.first()` calls are counted separately because they return no metadata. A read-only local fixture comparison uses a second execution of the same SQL and bindings with `.all()` as an emulator metadata proxy; it does not estimate billed rows for `.first()` or production usage.
 
 Run focused checks with:
 
@@ -94,26 +94,24 @@ The supplied read-only snapshot for 29 December reports: latest Soyuz version at
 
 ## Quota worksheet
 
-The local Vitest D1 metadata currently measures an empty signed assignment poll at **6 statements, 17 rows read, and 3 rows written**. It includes principal verification, nonce reservation, previous-request lookup, and the three-statement atomic reservation batch. A first native receipt delivery measured **3 statements, 3 rows read, and 3 rows written**. A duplicate or ACK-loss redelivery also measures **3 statements and 3 rows read**, with **0 additional rows written**. These are local emulator observations; record them again if the SQL path or migrations change.
+Cloudflare [documents that D1 `.first()` returns a row, a requested column value, or `null`, and returns no metadata](https://developers.cloudflare.com/d1/worker-api/prepared-statements/#first). The wrapper therefore calls native `.first()` with the original optional column name and records those calls as unmeasured. Local regressions compare native `.first()` with `.all()` in a separate execution using identical SQL and bindings for the actual run-list and canonical-receipt query shapes. They cover two matching rows, column projection, and no matching row; these comparisons verify result behavior only. The `.all()` `rows_read` and `rows_written` values are labeled a same-query emulator proxy and are not attributed to `.first()` or treated as server-billed usage.
+
+The actual assignment endpoint currently issues **6 D1 statements**, of which **3 are native `.first()` calls with unmeasured row metadata**. The other three are the reservation batch; its local D1 emulator result metadata totals **13 rows read and 0 rows written**. A first native receipt delivery issues **3 statements**, with **2 unmeasured `.first()` calls** and one `.run()` result reporting **1 row read and 3 rows written**. Duplicate/ACK-loss redelivery also issues **3 statements**, with **2 unmeasured `.first()` calls** and one `.run()` result reporting **1 row read and 0 rows written**. These are partial local emulator measurements, not full endpoint totals, production telemetry, or billable D1 rows. In particular, a `.first()` call can execute a write-returning query, so a zero `rows_written` sum for the measured results does not mean the endpoint wrote zero rows.
 
 Use measured workload rates rather than these values as a guarantee:
 
 ```text
 assignment requests/day/node = 86,400 / assignment_poll_seconds
 heartbeat requests/day/node = 86,400 / heartbeat_seconds
-D1 reads/day = poll_count * measured_poll_rows_read
-               + heartbeat_count * measured_heartbeat_rows_read
-               + admission/callback/dashboard/reconciliation reads
-D1 writes/day = poll_count * measured_poll_rows_written
-                + heartbeat_count * measured_heartbeat_rows_written
-                + nonce cleanup + receipts + assignment/callback writes + retries
+D1 rows/day = account metrics for assignment, heartbeat, admission,
+              callback, dashboard, reconciliation, cleanup, and retry queries
 ```
 
-At one assignment poll and one heartbeat each minute, two nodes make 5,760 Worker HTTP requests/day and five nodes make 14,400, before claims, callbacks, dashboards, or retries. With the current local observations, idle assignment reservation contributes about 4,320 immediate D1 written rows/day/node, plus about 1,440 nonce cleanup writes/day/node when that day’s nonces expire. Include separately measured heartbeat writes and all account workloads. At a 30-second heartbeat with 60-second assignment polls, the prior five-node model is roughly 115,200 D1 writes/day before active work, above the published Workers Free daily D1 write amount; validate this calculation against actual per-query metadata and current plan.
+At one assignment poll and one heartbeat each minute, two nodes make **5,760 Worker HTTP requests/day** and five nodes make **14,400**, before claims, callbacks, dashboards, or retries. With a 30-second heartbeat and 60-second assignment polls, five nodes make **21,600 Worker HTTP requests/day** before other calls. No D1 row total is derived from these request counts because the actual endpoints use `.first()` calls whose result metadata is unavailable. Obtain D1 reads and writes from account metrics for the exact approved workload and include other account traffic before making a quota decision.
 
 For Queue operations, a successful sub-64-KB message usually costs one write, one read, and one delete. Each retry adds a read; reaching the retry limit and writing to a DLQ adds a DLQ write. Larger messages count in 64-KB chunks. Polling an idle assignment endpoint does not use Queue operations. Use actual sent/delivered/retried/DLQ counts and account usage; do not treat this formula as an account-specific bill.
 
-Cloudflare’s current published docs list Workers Free at 100,000 requests/day, D1 Free at 5 million rows read/day and 100,000 written rows/day, and Queues Free at 10,000 operations/day. D1 queries are separately accounted from Worker compute; waiting on network/D1 work is not CPU time. A local emulator does not establish billable CPU. At an approved future test, collect Worker CPU and wall time from invocation metrics and reconcile D1 rows and Queue operations with account-level metrics. Shared-account usage, plan, current headroom, and billable CPU were not measured for this rehearsal. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/), and [Queues pricing](https://developers.cloudflare.com/queues/platform/pricing/).
+Cloudflare’s published docs currently list Workers Free at 100,000 requests/day, D1 Free at 5 million rows read/day and 100,000 rows written/day, and Queues Free at 10,000 operations/day. A typical sub-64-KB consumed Queue message uses one write, one read, and one delete; retries add reads and DLQ transfer adds a write. D1 usage must come from D1 metrics; a local emulator and the `.all()` proxy do not establish billable row counts for `.first()`. D1 query wait time is not Worker CPU time, and local tests do not measure billable CPU. At an approved future test, collect Worker CPU and wall time from invocation metrics and reconcile D1 rows and Queue operations with account-level metrics. Shared-account usage, plan, current headroom, and billable CPU were not measured for this rehearsal. See [Workers limits](https://developers.cloudflare.com/workers/platform/limits/), [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/), and [Queues pricing](https://developers.cloudflare.com/queues/platform/pricing/).
 
 ## Rollback and recovery
 

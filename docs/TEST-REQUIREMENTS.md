@@ -29,7 +29,7 @@ Tests carry the IDs below in their `it()` names; one test may cover more than on
 | `ARTIFACTS-10` | Artifact ownership is rechecked if a run completes during upload reservation. | [Transport contract: worker reads and callbacks](CONTRACT.md#worker-reads-and-callbacks) |
 | `PERSISTENCE-90D-01` | Runs and run-associated records expire at canonical creation plus 90 days, and retention pins cannot extend the deadline. | [Persistence and retention](PHASE-ABC-PERSISTENCE-RETENTION.md#retention-policy) |
 | `PERSISTENCE-RECON-01` | Bounded D1/R2 reconciliation queues old orphan objects and marks indexed artifacts whose R2 object is missing. | [Persistence and retention](PHASE-ABC-PERSISTENCE-RETENTION.md#retention-policy) |
-| `PERSISTENCE-RECON-01` | Cleanup is bounded, retries queued R2 deletes, and reports cleanup failures. | [Persistence and retention](PHASE-ABC-PERSISTENCE-RETENTION.md#cleanup-and-reconciliation) |
+| `PERSISTENCE-RECON-02` | Cleanup is bounded, retries queued R2 deletes, and reports cleanup failures. | [Persistence and retention](PHASE-ABC-PERSISTENCE-RETENTION.md#cleanup-and-reconciliation) |
 | `PERSISTENCE-CONTRACT-01` | Persistence record schemas and examples are versioned and separate from API, migration, and engine versions. | [Persistence contracts](PHASE-ABC-PERSISTENCE-RETENTION.md#versioning) |
 | `ARTIFACTS-IDEMPOTENCY-01` | Replaying an artifact ID with identical bytes is safe; different bytes conflict. | [Transport contract: worker reads and callbacks](CONTRACT.md#worker-reads-and-callbacks) |
 | `DEPLOY-MIGRATION-HISTORY-01` | Deployment is blocked when migrations are missing, unexpected, or out of order. | [Deployment: GitHub Actions deployment](DEPLOYMENT.md#github-actions-deployment) |
@@ -167,7 +167,7 @@ These tests protect implementation helpers and direct callers, but they do not r
 
 | ID | Requirement | Canonical source |
 | --- | --- | --- |
-| `QUEUE-NATIVE-METRICS-01` | The local D1 emulator records statement and row metadata for idle assignment polling, first receipts, duplicate receipts, and ACK-loss redelivery. | [Native fleet cutover rehearsal](NATIVE-FLEET-CUTOVER-REHEARSAL.md#quota-worksheet) |
+| `QUEUE-NATIVE-METRICS-01` | Local D1 instrumentation counts native `.first()` calls as unmeasured, strictly records available `.all()`/`.run()`/`.batch()` metadata, rejects untracked batches and unsupported operations, and compares native `.first()` results with a same-query `.all()` emulator proxy without treating proxy rows as billed usage. | [Native fleet cutover rehearsal](NATIVE-FLEET-CUTOVER-REHEARSAL.md#quota-worksheet) |
 
 | ID | Internal invariant |
 | --- | --- |
