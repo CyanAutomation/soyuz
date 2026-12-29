@@ -27,4 +27,6 @@ Every action confirms the full key fingerprint and writes an append-only audit r
 
 ## Activation boundary
 
-Keep `FLEET_ASSIGNMENTS_ENABLED` disabled until a separate production activation has been approved and the native Queue consumer is explicitly configured. Keep publication dispatch disabled unless separately approved. This repository change does not run production migrations, change live Worker settings, contact a host, or qualify real inference. Migration `0015_fleet_lifecycle.sql` is additive and requires the normal reviewed deployment process; applied migrations `0013` and `0014` are not modified or reapplied.
+Keep `FLEET_ASSIGNMENTS_ENABLED` disabled until a separate production activation has been approved and the native Queue consumer is explicitly configured. Keep publication dispatch disabled unless separately approved. Production D1 migrations `0013`–`0015` are already applied; this repository change does not run or reapply production migrations, change live Worker settings, contact a host, or qualify real inference.
+
+For a future separately approved native consumer switch, use the [native fleet cutover rehearsal](NATIVE-FLEET-CUTOVER-REHEARSAL.md). Its execution worksheet requires runtime resource/version readbacks, exact code and image bindings, D1 receipt/lease reconciliation, a single-consumer gate, and rollback of both controller and consumer configuration.

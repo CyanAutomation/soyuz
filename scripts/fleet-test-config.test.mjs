@@ -21,6 +21,15 @@ test("fleet local Wrangler config uses an isolated queue and bounded DLQ", () =>
   assert.notEqual(consumer.dead_letter_queue, producer.queue);
 });
 
+test("production Wrangler config stays producer-only with managed assignment and publication off", () => {
+  const config = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
+
+  assert.deepEqual(config.queues.producers, [{ binding: "RUN_QUEUE", queue: "soyuz-runs" }]);
+  assert.equal(config.queues.consumers?.length ?? 0, 0);
+  assert.equal(config.vars.FLEET_ASSIGNMENTS_ENABLED, undefined);
+  assert.equal(config.vars.PUBLICATION_DISPATCH_ENABLED, "false");
+});
+
 test("OpenAPI publishes the signed assignment request and exact claim fence", () => {
   const contract = JSON.parse(readFileSync(new URL("../public/openapi.json", import.meta.url), "utf8"));
   const operation = contract.paths["/v1/worker/assignments/claim"].post;

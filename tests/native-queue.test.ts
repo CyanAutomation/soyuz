@@ -24,6 +24,8 @@ type WorkerWithQueue = typeof soyuzWorker & {
   queue?: (batch: { queue: string; messages: TestMessage[] }, env: Env, context: ExecutionContext) => Promise<void>;
 };
 
+type D1Work = { statements: number; rowsRead: number; rowsWritten: number };
+
 const queueWorker = soyuzWorker as WorkerWithQueue;
 const signingKeys = new Map<string, CryptoKey>();
 
@@ -56,20 +58,27 @@ async function addNode(env: Env, nodeId: string, capabilities = ["task:patch", "
     .bind(nodeId, publicKey, state, JSON.stringify(capabilities), createdAt, createdAt).run();
 }
 
-async function signedClaim(nodeId: string, requestId = crypto.randomUUID(), nonce = crypto.randomUUID().replaceAll("-", "")) {
-  const url = "https://soyuz.test/v1/worker/assignments/claim";
-  const body = JSON.stringify({ requestId, available: 1 });
+async function signedFleetPost(
+  nodeId: string,
+  path: string,
+  bodyValue: unknown,
+  idempotencyKey = crypto.randomUUID(),
+  claimCallbackId = "",
+  nonce = crypto.randomUUID().replaceAll("-", ""),
+) {
+  const url = `https://soyuz.test${path}`;
+  const body = JSON.stringify(bodyValue);
   const now = Date.now().toString();
   const fields = [
     nodeId,
     "1",
     now,
     nonce,
-    "",
+    claimCallbackId,
     "application/json",
     "",
     "",
-    requestId,
+    idempotencyKey,
   ];
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
   const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -86,14 +95,67 @@ async function signedClaim(nodeId: string, requestId = crypto.randomUUID(), nonc
       "x-fleet-generation": "1",
       "x-fleet-time": now,
       "x-fleet-nonce": nonce,
-      "x-soyuz-claim-callback-id": "",
+      "x-soyuz-claim-callback-id": claimCallbackId,
       "x-artifact-name": "",
       "x-artifact-kind": "",
-      "idempotency-key": requestId,
+      "idempotency-key": idempotencyKey,
       "x-fleet-signature": signatureHex,
     },
     body,
   });
+}
+
+async function signedClaim(nodeId: string, requestId = crypto.randomUUID(), nonce = crypto.randomUUID().replaceAll("-", "")) {
+  return signedFleetPost(nodeId, "/v1/worker/assignments/claim", { requestId, available: 1 }, requestId, "", nonce);
+}
+
+function instrumentDatabase(database: D1Database) {
+  const operations: Array<Omit<D1Work, "statements">> = [];
+  const originals = new WeakMap<object, D1PreparedStatement>();
+  const record = (result: { meta?: { rows_read?: number; rows_written?: number } }) => operations.push({
+    rowsRead: Number(result.meta?.rows_read ?? 0),
+    rowsWritten: Number(result.meta?.rows_written ?? 0),
+  });
+  const wrapped = {
+    prepare(sql: string) {
+      const statement = database.prepare(sql);
+      return {
+        bind(...values: unknown[]) {
+          const bound = statement.bind(...values);
+          const tracked = {
+            async first<T>() {
+              const result = await bound.all<T>();
+              record(result);
+              return result.results?.[0] ?? null;
+            },
+            async all<T>() {
+              const result = await bound.all<T>();
+              record(result);
+              return result;
+            },
+            async run() {
+              const result = await bound.run();
+              record(result);
+              return result;
+            },
+          } as unknown as D1PreparedStatement;
+          originals.set(tracked, bound);
+          return tracked;
+        },
+      };
+    },
+    async batch(statements: D1PreparedStatement[]) {
+      const results = await database.batch(statements.map((statement) => originals.get(statement)!));
+      results.forEach(record);
+      return results;
+    },
+  } as unknown as D1Database;
+  const snapshot = (): D1Work => operations.reduce<D1Work>((total, item) => ({
+    statements: total.statements + 1,
+    rowsRead: total.rowsRead + item.rowsRead,
+    rowsWritten: total.rowsWritten + item.rowsWritten,
+  }), { statements: 0, rowsRead: 0, rowsWritten: 0 });
+  return { DB: wrapped, operations, snapshot };
 }
 
 async function receiveSubmittedRun(bindings: Env, sent: unknown[], overrides: Record<string, unknown> = {}) {
@@ -104,7 +166,7 @@ async function receiveSubmittedRun(bindings: Env, sent: unknown[], overrides: Re
 }
 
 describe("native Queue intake", () => {
-  it("exports a native consumer and acknowledges only after a durable canonical receipt", async () => {
+  it("[QUEUE-NATIVE-RECEIPT-01] acknowledges only after a durable canonical receipt", async () => {
     const { bindings, sent } = testEnv();
     const { runId, delivery } = await receiveSubmittedRun(bindings, sent);
     const receipt = await bindings.DB.prepare("SELECT run_id, request_hash, queue_name FROM run_intake_receipts WHERE run_id = ?")
@@ -121,10 +183,148 @@ describe("native Queue intake", () => {
     expect(await bindings.DB.prepare("SELECT COUNT(*) AS count FROM run_intake_receipts WHERE run_id = ?")
       .bind(runId).first<{ count: number }>()).toMatchObject({ count: 1 });
   });
+
+  it("[QUEUE-NATIVE-METRICS-01] instruments local D1 work for idle polling and receipt retries", async () => {
+    const { bindings, sent } = testEnv();
+    await submit(bindings, { ref: "rehearsal/metrics" }, crypto.randomUUID());
+    await addNode(bindings, "fleet-node-metrics");
+    const instrumented = instrumentDatabase(bindings.DB);
+    const measured = { ...bindings, DB: instrumented.DB, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env;
+
+    const idle = await handleRequest(await signedClaim("fleet-node-metrics"), measured);
+    expect(idle.status).toBe(204);
+    const idlePoll = instrumented.snapshot();
+    expect(idlePoll).toEqual({ statements: 6, rowsRead: 17, rowsWritten: 3 });
+
+    instrumented.operations.length = 0;
+    const first = message(sent[0]);
+    await deliver(measured, [first]);
+    const firstReceipt = instrumented.snapshot();
+    expect(first.ack).toHaveBeenCalledOnce();
+    expect(firstReceipt).toEqual({ statements: 3, rowsRead: 3, rowsWritten: 3 });
+
+    instrumented.operations.length = 0;
+    const duplicate = message(sent[0]);
+    await deliver(measured, [duplicate]);
+    const duplicateReceipt = instrumented.snapshot();
+    expect(duplicate.ack).toHaveBeenCalledOnce();
+    expect(duplicateReceipt).toEqual({ statements: 3, rowsRead: 3, rowsWritten: 0 });
+
+    instrumented.operations.length = 0;
+    const ackLost = message(sent[0]);
+    ackLost.ack = vi.fn(() => { throw new Error("synthetic ACK loss after receipt commit"); });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await deliver(measured, [ackLost]);
+    } finally {
+      warning.mockRestore();
+    }
+    const ackRetry = instrumented.snapshot();
+    expect(ackLost.retry).toHaveBeenCalledOnce();
+    expect(ackRetry).toEqual({ statements: 3, rowsRead: 3, rowsWritten: 0 });
+
+    instrumented.operations.length = 0;
+    const redelivery = message(sent[0]);
+    await deliver(measured, [redelivery]);
+    expect(redelivery.ack).toHaveBeenCalledOnce();
+    expect(instrumented.snapshot()).toEqual({ statements: 3, rowsRead: 3, rowsWritten: 0 });
+    expect(await bindings.DB.prepare("SELECT COUNT(*) AS count FROM run_intake_receipts")
+      .first<{ count: number }>()).toMatchObject({ count: 1 });
+  });
+
+  it("[QUEUE-NATIVE-RECONCILE-01] reconciles a lost producer response and keeps an ACK loss idempotent through assignment", async () => {
+    const { bindings, sent } = testEnv();
+    let sendCalls = 0;
+    bindings.RUN_QUEUE = {
+      send: vi.fn(async (body: unknown) => {
+        sent.push(body as (typeof sent)[number]);
+        sendCalls += 1;
+        if (sendCalls === 1) throw new Error("message accepted; send response lost");
+      }),
+    } as unknown as Env["RUN_QUEUE"];
+
+    const admission = await submit(bindings, { ref: "rehearsal/lost-send" }, crypto.randomUUID());
+    expect(admission.response.status).toBe(503);
+    const run = await bindings.DB.prepare("SELECT id, request_hash, status FROM runs WHERE status = 'admitting'")
+      .first<{ id: string; request_hash: string; status: string }>();
+    expect(run).toMatchObject({ status: "admitting" });
+    expect(sent).toHaveLength(1);
+
+    await addNode(bindings, "fleet-node-recovery");
+    const enabled = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env;
+    const held = await handleRequest(await signedClaim("fleet-node-recovery"), enabled);
+    expect(held.status).toBe(204);
+
+    const acceptedButUnfinalized = message(sent[0]);
+    await deliver(bindings, [acceptedButUnfinalized]);
+    expect(acceptedButUnfinalized.ack).toHaveBeenCalledOnce();
+    expect((await support.getRun(bindings.DB, run!.id))?.status).toBe("admitting");
+
+    await support.reconcileAdmissions(enabled, new Date(Date.now() + 61_000));
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect((await support.getRun(bindings.DB, run!.id))?.status).toBe("queued");
+
+    const ackLost = message(sent[1]);
+    ackLost.ack = vi.fn(() => { throw new Error("simulated consumer crash after durable receipt"); });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await deliver(bindings, [ackLost]);
+    } finally {
+      warning.mockRestore();
+    }
+    expect(ackLost.ack).toHaveBeenCalledOnce();
+    expect(ackLost.retry).toHaveBeenCalledOnce();
+
+    const redelivery = message(sent[1]);
+    await deliver(bindings, [redelivery]);
+    expect(redelivery.ack).toHaveBeenCalledOnce();
+    expect(redelivery.retry).not.toHaveBeenCalled();
+    const receipt = await bindings.DB.prepare("SELECT request_hash, queue_name FROM run_intake_receipts WHERE run_id = ?")
+      .bind(run!.id).first<{ request_hash: string; queue_name: string }>();
+    expect(receipt).toEqual({ request_hash: run!.request_hash, queue_name: "soyuz-runs" });
+    expect(await bindings.DB.prepare("SELECT COUNT(*) AS count FROM run_intake_receipts WHERE run_id = ?")
+      .bind(run!.id).first<{ count: number }>()).toMatchObject({ count: 1 });
+
+    const assignmentResponse = await handleRequest(await signedClaim("fleet-node-recovery"), enabled);
+    const assignment = await assignmentResponse.json() as any;
+    expect(assignmentResponse.status).toBe(200);
+    expect(assignment.data.assignment).toMatchObject({ runId: run!.id, requestHash: run!.request_hash });
+  });
+
+  it("[QUEUE-NATIVE-REORDER-01] accepts reordered duplicate deliveries once and assigns each canonical run at most once", async () => {
+    const { bindings, sent } = testEnv();
+    const first = await submit(bindings, { ref: "rehearsal/ref-a" }, crypto.randomUUID());
+    const second = await submit(bindings, { ref: "rehearsal/ref-b" }, crypto.randomUUID());
+    const firstRunId = first.body.data.id as string;
+    const secondRunId = second.body.data.id as string;
+    expect(sent).toHaveLength(2);
+
+    const reversed = [message(sent[1]), message(sent[0]), message(sent[1])];
+    await deliver(bindings, reversed);
+    expect(reversed.map((item) => item.ack).every((ack) => ack.mock.calls.length === 1)).toBe(true);
+    const receipts = await bindings.DB.prepare("SELECT run_id, request_hash FROM run_intake_receipts ORDER BY run_id")
+      .all<{ run_id: string; request_hash: string }>();
+    expect(receipts.results?.map((row) => row.run_id).sort()).toEqual([firstRunId, secondRunId].sort());
+    expect(receipts.results).toHaveLength(2);
+
+    await addNode(bindings, "fleet-node-reorder-a");
+    await addNode(bindings, "fleet-node-reorder-b");
+    const enabled = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true", FLEET_GLOBAL_CONCURRENCY_CAP: "2" } as Env;
+    const [a, b] = await Promise.all([
+      handleRequest(await signedClaim("fleet-node-reorder-a"), enabled),
+      handleRequest(await signedClaim("fleet-node-reorder-b"), enabled),
+    ]);
+    const assignments = await Promise.all([a.json(), b.json()]) as any[];
+    expect([a.status, b.status]).toEqual([200, 200]);
+    expect(new Set(assignments.map((body) => body.data.assignment.runId))).toEqual(new Set([firstRunId, secondRunId]));
+    expect(await bindings.DB.prepare("SELECT COUNT(*) AS count FROM runs WHERE status IN ('claimed','running','cancel_requested')")
+      .first<{ count: number }>()).toMatchObject({ count: 2 });
+  });
 });
 
 describe("native Queue admission race", () => {
-  it("durably records send-before-queued delivery without exposing an admitting run", async () => {
+  it("[QUEUE-NATIVE-RECEIPT-01] records send-before-queued delivery without exposing an admitting run", async () => {
     const { bindings } = testEnv();
     await addNode(bindings, "fleet-node-a");
     const request = RunRequestSchema.parse(validRequest());
@@ -387,6 +587,113 @@ describe("fleet assignment eligibility", () => {
 
     expect(response.status).toBe(410);
     expect((await support.getRun(bindings.DB, runId))?.status).toBe("queued");
+  });
+
+  it("[FLEET-DRAIN-01] stops new assignments while draining and lets the current signed owner finish cancellation", async () => {
+    const { bindings, sent } = testEnv();
+    const nodeId = "fleet-node-draining";
+    await addNode(bindings, nodeId);
+    const { runId } = await receiveSubmittedRun(bindings, sent, { ref: "rehearsal/drain" });
+    const enabled = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env;
+    const firstClaim = await handleRequest(await signedClaim(nodeId), enabled);
+    const firstBody = await firstClaim.json() as any;
+    const claimCallbackId = firstBody.data.assignment.claimCallbackId as string;
+    expect(firstClaim.status).toBe(200);
+
+    await bindings.DB.prepare("UPDATE fleet_nodes SET state = 'draining' WHERE node_id = ?").bind(nodeId).run();
+    const noNewWork = await handleRequest(await signedClaim(nodeId), enabled);
+    expect(noNewWork.status).toBe(403);
+    expect((await noNewWork.json() as any).error.code).toBe("FLEET_NODE_NOT_ELIGIBLE");
+
+    const started = await handleRequest(await signedFleetPost(nodeId, `/v1/worker/runs/${runId}/started`, {
+      contractVersion: "1", callbackId: crypto.randomUUID(), claimCallbackId, workerId: nodeId,
+    }, crypto.randomUUID(), claimCallbackId), enabled);
+    expect(started.status).toBe(200);
+    const requested = await handleRequest(new Request(`https://soyuz.test/v1/runs/${runId}/cancel`, {
+      method: "POST", headers: { authorization: "Bearer client-test-token-value-long-enough" },
+    }), enabled);
+    expect(requested.status).toBe(202);
+    expect((await requested.json() as any).data.status).toBe("cancel_requested");
+
+    const cancelled = await handleRequest(await signedFleetPost(nodeId, `/v1/worker/runs/${runId}/cancelled`, {
+      contractVersion: "1", callbackId: crypto.randomUUID(), claimCallbackId, workerId: nodeId,
+      summary: "Synthetic local rehearsal cancellation.",
+    }, crypto.randomUUID(), claimCallbackId), enabled);
+    expect(cancelled.status).toBe(200);
+    expect((await support.getRun(bindings.DB, runId))?.status).toBe("cancelled");
+  });
+
+  it("[FLEET-CLAIM-RECOVERY-01] recovers an expired unstarted claim and rejects its stale signed start", async () => {
+    const { bindings, sent } = testEnv();
+    const nodeId = "fleet-node-recovery-fence";
+    await addNode(bindings, nodeId);
+    const { runId } = await receiveSubmittedRun(bindings, sent, { ref: "rehearsal/claim-expiry" });
+    const enabled = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env;
+    const originalClaimResponse = await handleRequest(await signedClaim(nodeId), enabled);
+    const original = await originalClaimResponse.json() as any;
+    const staleClaimCallbackId = original.data.assignment.claimCallbackId as string;
+    expect(originalClaimResponse.status).toBe(200);
+
+    await bindings.DB.prepare("UPDATE runs SET claim_expires_at = ? WHERE id = ?")
+      .bind(new Date(Date.now() - 121_000).toISOString(), runId).run();
+    await support.reconcileAdmissions(enabled, new Date());
+    const recovered = await support.getRun(bindings.DB, runId);
+    expect(recovered).toMatchObject({ status: "queued", started_at: null });
+    expect(sent).toHaveLength(2);
+    expect((sent[1] as any).runId).toBe(runId);
+
+    const recoveredDelivery = message(sent[1]);
+    await deliver(bindings, [recoveredDelivery]);
+    expect(recoveredDelivery.ack).toHaveBeenCalledOnce();
+    const replacementResponse = await handleRequest(await signedClaim(nodeId, crypto.randomUUID()), enabled);
+    const replacement = await replacementResponse.json() as any;
+    expect(replacementResponse.status).toBe(200);
+    expect(replacement.data.assignment.runId).toBe(runId);
+    expect(replacement.data.assignment.claimCallbackId).not.toBe(staleClaimCallbackId);
+
+    const staleStart = await handleRequest(await signedFleetPost(nodeId, `/v1/worker/runs/${runId}/started`, {
+      contractVersion: "1", callbackId: crypto.randomUUID(), claimCallbackId: staleClaimCallbackId, workerId: nodeId,
+    }, crypto.randomUUID(), staleClaimCallbackId), enabled);
+    expect(staleStart.status).toBe(409);
+    expect((await staleStart.json() as any).error.code).toBe("STALE_CLAIM");
+
+    const currentClaimCallbackId = replacement.data.assignment.claimCallbackId as string;
+    const currentStart = await handleRequest(await signedFleetPost(nodeId, `/v1/worker/runs/${runId}/started`, {
+      contractVersion: "1", callbackId: crypto.randomUUID(), claimCallbackId: currentClaimCallbackId, workerId: nodeId,
+    }, crypto.randomUUID(), currentClaimCallbackId), enabled);
+    expect(currentStart.status).toBe(200);
+    expect((await support.getRun(bindings.DB, runId))?.status).toBe("running");
+    expect(await bindings.DB.prepare("SELECT COUNT(*) AS count FROM runs WHERE status IN ('claimed','running','cancel_requested') AND id = ?")
+      .bind(runId).first<{ count: number }>()).toMatchObject({ count: 1 });
+  });
+
+  it("[FLEET-ROLLBACK-01] allows the old claim path to take queued work without replacing a managed owner", async () => {
+    const { bindings, sent } = testEnv();
+    const first = await receiveSubmittedRun(bindings, sent, { ref: "rehearsal/rollback-a" });
+    const second = await receiveSubmittedRun(bindings, sent, { ref: "rehearsal/rollback-b" });
+    await addNode(bindings, "fleet-node-before-rollback");
+    const native = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "true" } as Env;
+    const managed = await handleRequest(await signedClaim("fleet-node-before-rollback"), native);
+    const managedBody = await managed.json() as any;
+    expect(managed.status).toBe(200);
+    const managedRunId = managedBody.data.assignment.runId as string;
+    const queuedRunId = [first.runId, second.runId].find((runId) => runId !== managedRunId)!;
+
+    const rollback = { ...bindings, FLEET_ASSIGNMENTS_ENABLED: "false" } as Env;
+    const legacyDuplicate = await support.claimRun(rollback, managedBody.data.assignment.runId,
+      "legacy-rollback-controller", crypto.randomUUID());
+    const afterDuplicateAttempt = await support.getRun(bindings.DB, managedBody.data.assignment.runId);
+    expect(legacyDuplicate.response.status).not.toBe(200);
+    expect(afterDuplicateAttempt).toMatchObject({
+      status: "claimed",
+      worker_id: "fleet-node-before-rollback",
+      started_at: null,
+    });
+
+    const legacyBacklog = await support.claimRun(rollback, queuedRunId, "legacy-rollback-controller", crypto.randomUUID());
+    expect(legacyBacklog.response.status).toBe(200);
+    expect((await support.getRun(bindings.DB, queuedRunId))?.worker_id).toBe("legacy-rollback-controller");
+    expect((await support.getRun(bindings.DB, managedRunId))?.worker_id).toBe("fleet-node-before-rollback");
   });
 });
 
