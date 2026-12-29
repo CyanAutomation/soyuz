@@ -29,7 +29,7 @@ Tests carry the IDs below in their `it()` names; one test may cover more than on
 | `ARTIFACTS-10` | Artifact ownership is rechecked if a run completes during upload reservation. | [Transport contract: worker reads and callbacks](CONTRACT.md#worker-reads-and-callbacks) |
 | `PERSISTENCE-90D-01` | Runs and run-associated records expire at canonical creation plus 90 days, and retention pins cannot extend the deadline. | [Persistence and retention](PHASE-ABC-PERSISTENCE-RETENTION.md#retention-policy) |
 | `PERSISTENCE-RECON-01` | Bounded D1/R2 reconciliation queues old orphan objects and marks indexed artifacts whose R2 object is missing. | [Persistence and retention](PHASE-ABC-PERSISTENCE-RETENTION.md#retention-policy) |
-| `PERSISTENCE-RECON-01` | Cleanup is bounded, retries queued R2 deletes, and reports cleanup failures. | [Persistence and retention](PHASE-ABC-PERSISTENCE-RETENTION.md#cleanup-and-reconciliation) |
+| `PERSISTENCE-RECON-02` | Cleanup is bounded, retries queued R2 deletes, and reports cleanup failures. | [Persistence and retention](PHASE-ABC-PERSISTENCE-RETENTION.md#cleanup-and-reconciliation) |
 | `PERSISTENCE-CONTRACT-01` | Persistence record schemas and examples are versioned and separate from API, migration, and engine versions. | [Persistence contracts](PHASE-ABC-PERSISTENCE-RETENTION.md#versioning) |
 | `ARTIFACTS-IDEMPOTENCY-01` | Replaying an artifact ID with identical bytes is safe; different bytes conflict. | [Transport contract: worker reads and callbacks](CONTRACT.md#worker-reads-and-callbacks) |
 | `DEPLOY-MIGRATION-HISTORY-01` | Deployment is blocked when migrations are missing, unexpected, or out of order. | [Deployment: GitHub Actions deployment](DEPLOYMENT.md#github-actions-deployment) |
@@ -86,6 +86,9 @@ Tests carry the IDs below in their `it()` names; one test may cover more than on
 | `RUN-RETRY-TERMINAL-01` | Cancelled and admission-failed Kaseki runs are valid retry sources. | [Transport contract: run request](CONTRACT.md#run-request) |
 | `RUN-ADMISSION-01` | Accepted REST runs persist and publish a versioned Queue message. | [Transport contract: run request and Queue message](CONTRACT.md#queue-message) |
 | `QUEUE-MESSAGE-01` | Queue messages contain the validated request and stable run identity. | [Transport contract: Queue message](CONTRACT.md#queue-message) |
+| `QUEUE-NATIVE-RECEIPT-01` | The native consumer ACKs only after a durable canonical receipt; duplicate or ACK-loss redelivery does not create a second receipt. | [Native fleet cutover rehearsal](NATIVE-FLEET-CUTOVER-REHEARSAL.md#local-rehearsal-coverage) |
+| `QUEUE-NATIVE-RECONCILE-01` | An uncertain producer response keeps the same canonical run ID through receipt, admission reconciliation, and managed assignment. | [Native fleet cutover rehearsal](NATIVE-FLEET-CUTOVER-REHEARSAL.md#local-rehearsal-coverage) |
+| `QUEUE-NATIVE-REORDER-01` | Out-of-order duplicate Queue deliveries preserve each canonical run and allow each run to be assigned at most once. | [Native fleet cutover rehearsal](NATIVE-FLEET-CUTOVER-REHEARSAL.md#local-rehearsal-coverage) |
 | `WORKER-READ-01` | A worker can read the canonical state before execution. | [Transport contract: worker reads and callbacks](CONTRACT.md#worker-reads-and-callbacks) |
 | `RUN-IDEMPOTENCY-01` | Equivalent normalized requests replay while retained; matching reuse after culling returns 410 without duplicate work, and key reuse for different work conflicts. | [Transport contract: run request](CONTRACT.md#run-request) |
 | `QUEUE-RETRY-01` | Uncertain publication retries the same run ID and eventually fails admission. | [Transport contract: run request](CONTRACT.md#run-request) |
@@ -114,6 +117,9 @@ Tests carry the IDs below in their `it()` names; one test may cover more than on
 | `RUN-LIVENESS-02` | A heartbeat reporting no active execution keeps the running run marked suspect. | [Kaseki heartbeat policy](KASEKI-INTEGRATION.md#heartbeat-and-suspected-stalled-runs) |
 | `QUEUE-RECONCILE-01` | A stale admission is retried with the original run ID. | [Transport contract: run request](CONTRACT.md#run-request) |
 | `WORKER-CLAIM-RECOVERY-01` | An abandoned claim expires and republishes the original run ID. | [Architecture: run lifecycle](ARCHITECTURE.md#run-lifecycle) |
+| `FLEET-CLAIM-RECOVERY-01` | An expired unstarted managed claim can be replaced, while the prior signed claim callback is rejected by its fence. | [Native fleet cutover rehearsal](NATIVE-FLEET-CUTOVER-REHEARSAL.md#local-rehearsal-coverage) |
+| `FLEET-DRAIN-01` | A draining node receives no new assignment and its current signed owner may finish cancellation. | [Native fleet cutover rehearsal](NATIVE-FLEET-CUTOVER-REHEARSAL.md#local-rehearsal-coverage) |
+| `FLEET-ROLLBACK-01` | After managed assignment is disabled, the old claim path can take queued work without replacing a current managed owner. | [Native fleet cutover rehearsal](NATIVE-FLEET-CUTOVER-REHEARSAL.md#rollback-and-recovery) |
 | `LIFECYCLE-RACE-01` | Competing terminal outcomes commit only one terminal event. | [Architecture: run lifecycle](ARCHITECTURE.md#run-lifecycle) |
 | `UTCP-DISCOVERY-01` | `/utcp` returns a valid UTCP 1.0.0 manual with exactly five tools, configured absolute URLs, JSON schemas, HTTP mappings, and no credentials. | [UTCP discovery](UTCP.md#discovery-and-urls) |
 | `UTCP-INTEROP-01` | The official TypeScript client discovers the manual and invokes a read and a state-changing tool over its HTTP plugin. | [UTCP TypeScript client example](UTCP.md#tested-typescript-client-example) |
@@ -158,6 +164,10 @@ Tests carry the IDs below in their `it()` names; one test may cover more than on
 ## Internal helper invariants
 
 These tests protect implementation helpers and direct callers, but they do not represent behavior that a client can exercise through the JSON API. Keep them separate from user-facing requirement coverage when scoring the suite.
+
+| ID | Requirement | Canonical source |
+| --- | --- | --- |
+| `QUEUE-NATIVE-METRICS-01` | Local D1 instrumentation counts native `.first()` calls as unmeasured, strictly records available `.all()`/`.run()`/`.batch()` metadata, rejects untracked batches and unsupported operations, and compares native `.first()` results with a same-query `.all()` emulator proxy without treating proxy rows as billed usage. | [Native fleet cutover rehearsal](NATIVE-FLEET-CUTOVER-REHEARSAL.md#quota-worksheet) |
 
 | ID | Internal invariant |
 | --- | --- |
