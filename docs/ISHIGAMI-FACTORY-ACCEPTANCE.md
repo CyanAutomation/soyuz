@@ -4,7 +4,9 @@ This acceptance suite joins the existing Soyuz Queue, managed-fleet, Senku, and 
 
 ## Pinned scenario
 
-The approved task fixture is the checked-in tests/fixtures/testacoda-publication-metadata.json plus the README whose Git blob is 98b66347ab5b709095e62e5d827e3ae9b901f7ac. It pins Testacoda base commit 4b744aa54afb1d5acfc9436b8b9865febcb48127 and permits only the exact README sentence replacement recorded in that metadata. The test builds the resulting full README from the pinned local fixture, verifies the original sentence occurs once, and binds the manifest, artifact digest, and validation evidence to that task, base, repository, and current claim.
+The approved task fixture is the checked-in tests/fixtures/testacoda-publication-metadata.json plus the README pinned to Git blob 98b66347ab5b709095e62e5d827e3ae9b901f7ac. Before building an artifact, the test computes the Git object SHA-1 over the UTF-8 bytes prefixed by blob, byte length, and a NUL byte; a mutated README fixture is rejected. The scenario metadata names Testacoda base commit 4b744aa54afb1d5acfc9436b8b9865febcb48127 and the exact README sentence replacement.
+
+The normal run request and canonical assignment expose the typed repository URL, ref main, task and publication modes, changedFilesAllowlist containing only README.md, and maxDiffBytes 1024. The expected base commit and README blob are included in the task prompt and publication artifact/evidence values; baseSha is not a separate typed assignment field. The fixture pin proves which local README bytes the test used. A base SHA written in a prompt does not prove that a runtime checked out that commit, and this test does not make that claim.
 
 The inspected compatible source tips and interfaces are:
 
@@ -27,7 +29,7 @@ The joined scenario records these outcomes:
 
 | Boundary | Evidence in the scenario | Failure reason exercised |
 | --- | --- | --- |
-| Exact task and Queue admission | Exact repo, main ref, base SHA, README blob SHA, one-file allowlist, and approved sentence are carried in the canonical assignment. | A send reply is lost after the fake accepts the Queue message. |
+| Exact task and Queue admission | The canonical assignment carries the typed repo URL, main ref, patch/PR modes, README-only allowlist, and 1024-byte diff limit. The task prompt records the fixture's expected base and blob SHA; the test computes and checks the raw README Git blob SHA before artifact construction. | A send reply is lost after the fake accepts the Queue message; a mutated README fixture fails the blob-pin check. |
 | Receipt and assignment | The real queue handler writes one canonical D1 receipt; assignment returns the same run and request hash after an uncertain admission is reconciled. | Receipt exists while admission is still admitting; ACK loss is retried; duplicate delivery leaves one receipt. |
 | Signed node and claim fence | Ed25519 node proof is checked by Soyuz; a logical assignment replay returns the same claim. | An old callback claim ID is rejected as STALE_CLAIM. |
 | Senku advisory | The fake Senku binding returns a valid advisory while the run remains claimed and unchanged. | No provider call is made to a live inference service. |
@@ -45,6 +47,6 @@ The signed test node is a fixture that can submit host evidence. It does not pro
 
 Soyuz’s MockPublisherEntrypoint is idempotent at the private RPC seam. It is not Kirisame’s GitHub App adapter and does not create or query a real GitHub PR. The checked-in publication contract tests and Kirisame source ref establish contract compatibility; actual GitHub duplicate-PR reconciliation remains a separate integration gate.
 
-The Testacoda intake tests also cover repository, base, publication mode, and file-allowlist mismatches before isolated test state or Queue use. That isolated route intentionally disables inference and publication. The joined publication scenario uses the normal Soyuz run route with the exact approved fixture and an explicit test-only repository/base/mode allowlist.
+The separate Testacoda intake tests cover repository, exact ref/base commit, publication mode, and file-allowlist mismatches before isolated test state or Queue use. That isolated route intentionally disables inference and publication. The joined publication scenario uses the normal Soyuz run route with the exact approved fixture and an explicit test-only repository/base-ref/mode allowlist. On this normal route, the typed ref is main; the prompt's base SHA is a fixture value, not proof of a physical checkout fence.
 
 No live credentials, inference calls, workload PRs, production D1/Queue/Worker changes, deployment, release/signing, or physical host access are part of this suite. Before any two-host work, the next steps are to use separately reviewed compatible Rusty Fossil runtime and worker image digests, prepare the isolated fixture TLS/CA origin and host route, verify independent node identities and the aggregate cap, then run the documented Agentlab/Rurilab drain, restart, and cleanup checks. The current source fixture is not authorization for those operations.

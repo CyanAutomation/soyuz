@@ -50,6 +50,22 @@ function hex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+async function gitBlobSha1(contents: string): Promise<string> {
+  const bytes = new TextEncoder().encode(contents);
+  const header = new TextEncoder().encode("blob " + bytes.byteLength + "\0");
+  const object = new Uint8Array(header.byteLength + bytes.byteLength);
+  object.set(header);
+  object.set(bytes, header.byteLength);
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-1", object)));
+}
+
+async function assertPinnedReadmeFixture(contents: string): Promise<void> {
+  const actualBlobSha = await gitBlobSha1(contents);
+  if (actualBlobSha !== approval.readmeBlobSha) {
+    throw new Error("README fixture Git blob SHA mismatch: expected " + approval.readmeBlobSha + ", got " + actualBlobSha + ".");
+  }
+}
+
 function base64(bytes: Uint8Array): string {
   let binary = "";
   for (let index = 0; index < bytes.length; index += 0x8000) {
@@ -159,10 +175,11 @@ function approvedTaskPrompt(): string {
   ].join(" ");
 }
 
-async function publicationArtifact(runId: string) {
-  const occurrences = readme.split(approval.oldLine).length - 1;
+async function publicationArtifact(runId: string, sourceReadme = readme) {
+  await assertPinnedReadmeFixture(sourceReadme);
+  const occurrences = sourceReadme.split(approval.oldLine).length - 1;
   if (occurrences !== 1) throw new Error("Approved README fixture must contain the original line once; found " + occurrences + ".");
-  const contents = readme.replace(approval.oldLine, approval.approvedLine);
+  const contents = sourceReadme.replace(approval.oldLine, approval.approvedLine);
   const bytes = new TextEncoder().encode(contents);
   const artifact = {
     contractVersion: "1",
@@ -192,6 +209,10 @@ async function publicationArtifact(runId: string) {
 
 describe("offline Ishigami factory acceptance", () => {
   it("[ISHIGAMI-FACTORY-ACCEPTANCE-01] keeps one pinned task through receipt, signed assignment, validation, and duplicate-safe publication replay", async () => {
+    await expect(gitBlobSha1(readme)).resolves.toBe(approval.readmeBlobSha);
+    await expect(publicationArtifact("fixture-mutation-check", readme + "\n"))
+      .rejects.toThrow("README fixture Git blob SHA mismatch");
+
     const artifactStore = memoryArtifactBucket();
     const senku = mockSenku("run_operations_triage_v1");
     const { bindings } = testEnv({ artifacts: artifactStore.bucket, oauth: true, senku: senku.binding });
@@ -281,6 +302,8 @@ describe("offline Ishigami factory acceptance", () => {
         taskPrompt: approvedTaskPrompt(),
         taskMode: "patch",
         publishMode: "pr",
+        changedFilesAllowlist: ["README.md"],
+        maxDiffBytes: 1024,
       },
       scope: { repoUrl: TESTACODA_URL, ref: "main", taskMode: "patch", publishMode: "pr" },
     });
