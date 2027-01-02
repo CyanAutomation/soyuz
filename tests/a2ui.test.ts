@@ -53,6 +53,13 @@ describe("Soyuz A2UI protocol boundary", () => {
     expect(validateA2uiMessages(messages, { expectedSurfaceId: surfaceId }).ok).toBe(false);
   });
 
+  it("enforces v1.0 component identifier syntax for both definitions and references", () => {
+    const messages = validMessages();
+    messages[0].createSurface.components[0]!.children = ["heading-invalid", "runs"];
+    messages[0].createSurface.components[1]!.id = "heading-invalid";
+    expect(validateA2uiMessages(messages, { expectedSurfaceId: surfaceId }).ok).toBe(false);
+  });
+
   it("rejects protocol messages that would let the model write the renderer's data model", () => {
     const messages = validMessages();
     const update = { version: "1.0", updateDataModel: { surfaceId, path: "/runs", value: [] } };
